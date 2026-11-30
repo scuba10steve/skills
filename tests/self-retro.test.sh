@@ -107,5 +107,64 @@ err="$(REVIEWS_DIR="$R" SESSION_LIMIT=0 bash "$SCRIPTS/rollup.sh" 2>&1 >/dev/nul
 assert_eq "warned"  "1" "$(printf '%s\n' "$err" | grep -c 'could not parse timestamp')"
 assert_eq "kept"    "1" "$(ls "$R/sessions/notes.md" | wc -l | tr -d ' ')"
 
+# compact-bucket.sh
+TOOLBIN="$TMPROOT/bin"; mkdir -p "$TOOLBIN" "$TMPROOT/zstdbin"
+for t in bash sh cat wc tr head grep dirname basename mkdir mktemp sed cksum ls env; do
+  ln -sf "$(command -v "$t")" "$TOOLBIN/$t"
+done
+cat > "$TMPROOT/zstdbin/zstd" <<'SHIM'
+#!/bin/sh
+[ "$1" = -q ] && [ "$2" = -o ] || exit 2
+[ -e "$3" ] && exit 1
+cat "$4" > "$3"
+SHIM
+chmod +x "$TMPROOT/zstdbin/zstd"
+
+bucket() {
+  local dir="$1/$2" name="$3" n="$4" i
+  mkdir -p "$dir"
+  printf '# Rolled-up reviews — %s\n' "$name" > "$dir/$name.md"
+  for ((i = 1; i <= n; i++)); do printf 'line %s\n' "$i" >> "$dir/$name.md"; done
+}
+run_compact() {
+  PATH="$TOOLBIN:$TMPROOT/zstdbin" COMPACT_LINES_THRESHOLD=5 bash "$SCRIPTS/compact-bucket.sh" "$@"
+}
+
+S="$TMPROOT/slug"; bucket "$S" months 2026-01 3
+assert_eq "under threshold" "0" "$(run_compact "$S/months/2026-01.md" months; echo $?)"
+
+bucket "$S" months 2026-02 10
+out="$(run_compact "$S/months/2026-02.md" months)"; rc=$?
+assert_eq "oversize exit"     "10" "$rc"
+assert_eq "archive path"      "$S/_archive/months/2026-02.md.zst" "$(printf '%s\n' "$out" | sed -n 1p)"
+assert_eq "archive exists"    "1" "$(ls "$S/_archive/months/2026-02.md.zst" | wc -l | tr -d ' ')"
+assert_eq "temp exists"       "1" "$(ls "$(printf '%s\n' "$out" | sed -n 2p)" | wc -l | tr -d ' ')"
+
+bucket "$S" months 2026-02 10
+assert_eq "collision suffix"  "$S/_archive/months/2026-02.md.zst.2" "$(run_compact "$S/months/2026-02.md" months | sed -n 1p)"
+
+bucket "$S" years 2027 10
+out="$(run_compact --dry-run "$S/years/2027.md" years)"; rc=$?
+assert_eq "dry-run exit"      "10" "$rc"
+assert_eq "dry-run silent"    ""   "$out"
+assert_eq "dry-run no archive" "0" "$(ls "$S/_archive/years" 2>/dev/null | wc -l | tr -d ' ')"
+
+printf '# Rolled-up reviews — 2026-03 (compacted 2026-04-01 from 3 source reviews)\n' > "$S/months/2026-03.md"
+for i in 1 2 3 4 5 6 7 8; do printf -- '- bullet %s\n' "$i" >> "$S/months/2026-03.md"; done
+assert_eq "oversize sentinel, no new blocks" "0" "$(run_compact --dry-run "$S/months/2026-03.md" months; echo $?)"
+printf '\n---\n\n# 2026-03-09-1200.md — rolled up 2026-04-02\n\nx\n' >> "$S/months/2026-03.md"
+assert_eq "sentinel with new block" "10" "$(run_compact --dry-run "$S/months/2026-03.md" months; echo $?)"
+
+err="$(PATH="$TOOLBIN" COMPACT_LINES_THRESHOLD=5 bash "$SCRIPTS/compact-bucket.sh" "$S/years/2027.md" years 2>&1 >/dev/null; echo "rc=$?")"
+assert_eq "zstd missing rc"   "1" "${err##*rc=}"
+assert_eq "zstd install hint" "1" "$(printf '%s\n' "$err" | grep -c 'brew install zstd')"
+
+sum="$(cksum < "$S/years/2027.md")"
+assert_eq "bad tier"            "1" "$(run_compact "$S/years/2027.md" days 2>/dev/null; echo $?)"
+assert_eq "bad tier untouched"  "$sum" "$(cksum < "$S/years/2027.md")"
+assert_eq "bad tier no archive" "0" "$(ls -d "$S/_archive/days" 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "missing file"        "1" "$(run_compact "$S/years/none.md" years 2>/dev/null; echo $?)"
+assert_eq "missing no archive"  "0" "$(ls "$S/_archive/years" 2>/dev/null | wc -l | tr -d ' ')"
+
 printf '\nTotal: %d pass, %d fail\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
