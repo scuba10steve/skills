@@ -105,7 +105,7 @@ fi
 # re-compact. Exit 0 rather than dispatching a wasted subagent call. This
 # matters when first-compaction output stayed above threshold (e.g., a very
 # content-dense month with many distinct patterns) — without this check, every
-# subsequent /self-review burns a subagent call only to have the sanity check
+# subsequent /self-retro burns a subagent call only to have the sanity check
 # reject same-size output.
 #
 # Anchored regex prevents false positives from prose containing "(compacted "
@@ -153,7 +153,7 @@ mkdir -p "$archive_dir"
 # locking. Two concurrent runs against the same bucket could in theory pick
 # the same suffix; zstd's default (no -f flag) refuses to overwrite, so the
 # second writer fails loudly rather than corrupting silently. Acceptable
-# for a personal /self-review workflow; revisit if multi-machine concurrent
+# for a personal /self-retro workflow; revisit if multi-machine concurrent
 # use becomes a thing.
 archive_path="$archive_dir/$bucket_basename.zst"
 if [[ -e "$archive_path" ]]; then
