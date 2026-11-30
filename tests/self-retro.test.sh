@@ -2,6 +2,7 @@
 set -uo pipefail
 
 TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/self-retro-test.XXXXXX")"
+TMPROOT="$(cd "$TMPROOT" && pwd)"
 trap 'rm -rf "$TMPROOT"' EXIT
 export TMPDIR="$TMPROOT/tmp"; mkdir -p "$TMPDIR"
 export HOME="$TMPROOT/home"
