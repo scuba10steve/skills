@@ -27,21 +27,11 @@ assert_eq() {
     fi
 }
 
-assert_not_contains() {
-    local label="$1" needle="$2" haystack="$3"
-    if [[ "$haystack" != *"$needle"* ]]; then
-        PASS=$((PASS + 1))
-        printf '  ok  %s\n' "$label"
-    else
-        FAIL=$((FAIL + 1))
-        printf '  FAIL %s\n    needle should not appear: %q\n    haystack: %q\n' "$label" "$needle" "$haystack"
-    fi
-}
+SLUG_REPO="$TMPROOT/slug-repo"
+mkdir -p "$SLUG_REPO" && (cd "$SLUG_REPO" && git init -q)
 
 slug_for() {
-    local dir="$TMPROOT/repo-$RANDOM"
-    mkdir -p "$dir"
-    (cd "$dir" && git init -q && git remote add origin "$1" && bash "$SCRIPTS/project-slug.sh")
+    (cd "$SLUG_REPO" || exit 1; git remote remove origin 2>/dev/null; git remote add origin "$1" && bash "$SCRIPTS/project-slug.sh")
 }
 
 echo "project-slug.sh"

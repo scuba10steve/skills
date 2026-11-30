@@ -157,12 +157,7 @@ Step 2's real run then applies only to approved buckets.
 
 ### Step-by-step
 
-1. List candidate buckets:
-
-   ```
-   ~/.claude/reviews/<slug>/months/*.md
-   ~/.claude/reviews/<slug>/years/*.md
-   ```
+1. Start from the approved buckets the dry-run pass collected; do not list the tiers again.
 
 2. For each approved `<bucket>` and corresponding `<tier>` (`months` or `years`), call
    the helper without `--dry-run`:
@@ -187,34 +182,16 @@ Step 2's real run then applies only to approved buckets.
    archive_relative="${archive_path#$slug_root/}"   # e.g. _archive/months/2026-04.md.zst
    ```
 
-4. Read the bucket file's source-review count. For a not-yet-compacted file,
-   count the rolled-up block separators:
-
-   ```bash
-   source_review_count="$(grep -cE '^# .+\.md — rolled up [0-9]{4}-[0-9]{2}-[0-9]{2}$' "$bucket" || true)"
-   ```
-
-   For a re-compaction (file's line 1 already matches the compaction sentinel),
-   parse the prior count via `sed` (avoid bash `=~` regex — the em-dash is
-   a 3-byte UTF-8 char and silently breaks `=~` on macOS):
+4. Read the bucket file's source-review count: the prior count from the
+   compaction sentinel on line 1 (empty for a not-yet-compacted file) plus
+   the rolled-up block separators below it. Use `sed` and `grep`, not bash
+   `=~` — the em-dash is a 3-byte UTF-8 char that silently breaks `=~` on
+   macOS:
 
    ```bash
    prior_count="$(sed -nE '1s/.*from ([0-9]+) source reviews?\).*/\1/p' "$bucket")"
    new_blocks="$(grep -cE '^# .+\.md — rolled up [0-9]{4}-[0-9]{2}-[0-9]{2}$' "$bucket" || true)"
-   source_review_count=$(( prior_count + new_blocks ))
-   ```
-
-   Detect re-compaction by checking whether line 1 begins with the sentinel
-   pattern using `grep -E` (NOT bash `=~`):
-
-   ```bash
-   if head -1 "$bucket" | grep -qE '^# Rolled-up reviews — .+ \(compacted [0-9]{4}-[0-9]{2}-[0-9]{2} from [0-9]+ source reviews?\)$'; then
-     # re-compaction path: use the sed/grep snippet above
-     ...
-   else
-     # first compaction path: just count separators
-     source_review_count="$(grep -cE '^# .+\.md — rolled up [0-9]{4}-[0-9]{2}-[0-9]{2}$' "$bucket" || true)"
-   fi
+   source_review_count=$(( ${prior_count:-0} + new_blocks ))
    ```
 
 5. Dispatch a read-only subagent. The subagent's
