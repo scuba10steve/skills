@@ -1,7 +1,7 @@
 # Compactor subagent prompt template
 
 You are compacting a rolled-up review bucket file. This file contains multiple
-Claude Code session retrospectives that have been concatenated by the
+agent session retrospectives that have been concatenated by the
 `rollup.sh` helper of the `self-retro` skill. The bucket has grown past the
 threshold (over 160 KB or 2,000 lines), so it needs compaction.
 
@@ -90,7 +90,7 @@ Apply this treatment to each section across all source reviews:
 1. **Never invent content.** Every bullet must trace to at least one source review block in the input file. Do not synthesize, infer, or "what I think this means" — only restate what is present.
 2. **Stable order.** Within each section, order bullets by first-occurrence date ascending. This prevents diff churn on re-compaction.
 3. **Omit empty sections.** If after coalescing a section has zero bullets, do not write `## N. <Title>` for it.
-4. **Header titles match source template verbatim.** Use the exact section headings from the section template above (`## 2. What could have been done better to guide me to the solution`, not `## §2 — Guidance gaps`). This keeps `/review-insights`'s extraction regex working.
+4. **Header titles match source template verbatim.** Use the exact section headings from the section template above (`## 2. What could have been done better to guide me to the solution`, not `## §2 — Guidance gaps`). This keeps `/retro-insights`'s extraction regex working.
 
 ## Output format
 

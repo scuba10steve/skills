@@ -62,7 +62,7 @@ Decision tree:
 - Scope is larger, no arg, `fan_out=ask` → ask the user:
   > "This looks like a larger scope (N commits, M files, L lines). Dispatch 10 parallel review agents and aggregate? (y/N, or give a different count)"
 - Scope is larger, no arg, `fan_out=deny` → fill the template inline from direct inspection, and say dispatch is available on request.
-- Scope is not larger, no arg → fill the template yourself from direct inspection; under `fan_out=deny`, say dispatch is available on request.
+- Scope is not larger, no arg → fill the template yourself from direct inspection.
 
 Default parallel count when the user says yes without a number: **10**.
 
@@ -142,7 +142,7 @@ Surface each tier's one-line summary (the script prints one line per tier) back 
 ## Post-rollup compaction
 
 After `rollup.sh` finishes, large month and year buckets may exceed the
-threshold (160 KB or 2,000 lines) that prevents `/review-insights` from reading
+threshold (160 KB or 2,000 lines) that prevents `/retro-insights` from reading
 them. Run a compaction pass for any oversize buckets.
 
 ### Dry-run pass
@@ -179,24 +179,6 @@ Step 2's real run then applies only to approved buckets.
    - **exit=1** — error (zstd missing, archive write failure, etc.). Surface
      the stderr message to the user and continue with remaining buckets; do
      not abort the whole skill run.
-
-2a. **Belt-and-suspenders short-circuit** (only on exit=10). Before
-    dispatching the subagent, re-check whether the bucket is already
-    compacted with no newly-appended raw blocks. Current `compact-bucket.sh`
-    handles this itself and exits 0, but this check protects against older
-    versions of the script and against external tools that bypass the helper:
-
-    ```bash
-    if head -1 "$bucket" | grep -qE '^# Rolled-up reviews — .+ \(compacted [0-9]{4}-[0-9]{2}-[0-9]{2} from [0-9]+ source reviews?\)$'; then
-      new_blocks="$(grep -cE '^# .+\.md — rolled up [0-9]{4}-[0-9]{2}-[0-9]{2}$' "$bucket" || true)"
-      if [[ "$new_blocks" == "0" ]]; then
-        # File is already compacted and has no new content. Skip dispatch.
-        # Note: compact-bucket.sh may have already written an archive at
-        # $archive_path; leave it (it's a redundant snapshot but harmless).
-        continue
-      fi
-    fi
-    ```
 
 3. Compute the relative archive path for the compacted header:
 
@@ -252,7 +234,10 @@ Step 2's real run then applies only to approved buckets.
    The subagent is read-only: it may read files and run read-only shell commands, and never writes. It
    returns the compacted markdown in its response.
 
-6. Capture the subagent's response (the full compacted markdown). Write it to
+6. Capture the subagent's response (the full compacted markdown). First, if
+   the raw response is exactly `CANNOT READ BUCKET`, print the warning
+   `compaction skipped for $bucket: the subagent could not read it; original preserved at $archive_path`,
+   run `rm -f "$temp_path"`, and continue to the next bucket. Otherwise write it to
    `$temp_path` via a quoted-marker shell heredoc (use the shell, not a file-writing tool: harness file tools are commonly sandboxed to the workspace and this path is outside it), then defensively
    strip any preamble the subagent may have written before the sentinel:
 
@@ -275,7 +260,6 @@ Step 2's real run then applies only to approved buckets.
 7. Run sanity checks on the temp file. Replace the original bucket only if
    **all** hold:
 
-   - The response is not `CANNOT READ BUCKET`. If it is, skip with the warning `compaction skipped for $bucket: the subagent could not read it; original preserved at $archive_path`.
    - File exists and is non-empty.
    - First line matches the compaction sentinel:
      `^# Rolled-up reviews — .+ \(compacted [0-9]{4}-[0-9]{2}-[0-9]{2} from [0-9]+ source reviews?\)$`.
@@ -285,7 +269,7 @@ Step 2's real run then applies only to approved buckets.
 
    If any check fails: leave the bucket untouched, keep the archive, print a
    warning to the user (`"compaction sanity check failed for $bucket; original
-   preserved at $archive_path"`), and continue with the next bucket.
+   preserved at $archive_path"`), run `rm -f "$temp_path"`, and continue with the next bucket.
 
 8. On pass: `mv "$temp_path" "$bucket"` (atomic rename).
 
