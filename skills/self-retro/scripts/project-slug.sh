@@ -33,7 +33,6 @@ sanitize_url() {
   fi
   url="${url%.git}"          # strip trailing .git
   url="${url//\//-}"         # path separators → dashes
-  # Collapse leading/trailing dashes just in case.
   url="${url##-}"
   url="${url%%-}"
   printf '%s' "$url"
