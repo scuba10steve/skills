@@ -52,5 +52,60 @@ assert_eq "no owner segment"         "repo"            "$(slug_for https://host/
 assert_eq "no remote: toplevel name" "bare-repo"       "$(cd "$TMPROOT" && mkdir bare-repo && cd bare-repo && git init -q && bash "$SCRIPTS/project-slug.sh")"
 assert_eq "outside a repo"           "unknown"         "$(cd "$TMPROOT" && mkdir plain && cd plain && GIT_CEILING_DIRECTORIES="$TMPROOT" bash "$SCRIPTS/project-slug.sh")"
 
+fresh_reviews() {
+    local d="$TMPROOT/reviews-$RANDOM"
+    mkdir -p "$d/sessions"
+    printf '%s\n' "$d"
+}
+
+session() {
+    printf '# Self-Retro — main — test\n%s\n' "$3" > "$1/sessions/$2.md"
+}
+
+TODAY="$(date +%Y-%m-%d)"
+CUR_WEEK="$(date +%G-W%V)"
+
+echo "rollup.sh"
+# closed period rolls through every tier in one run
+R="$(fresh_reviews)"; session "$R" 2020-03-10-1200 "body-alpha"
+out="$(REVIEWS_DIR="$R" bash "$SCRIPTS/rollup.sh")"
+assert_eq "sessions line"   "sessions: 1 file rolled up into weeks/2020-W11.md" "$(printf '%s\n' "$out" | sed -n 1p)"
+assert_eq "weeks line"      "weeks: 1 file rolled up into months/2020-03.md"    "$(printf '%s\n' "$out" | sed -n 2p)"
+assert_eq "months line"     "months: 1 file rolled up into years/2020.md"       "$(printf '%s\n' "$out" | sed -n 3p)"
+assert_eq "session removed" "0" "$(ls "$R/sessions" | wc -l | tr -d ' ')"
+assert_eq "year header"     "# Rolled-up reviews — 2020" "$(head -1 "$R/years/2020.md")"
+assert_eq "separator exact" "1" "$(grep -c "^# 2020-03-10-1200.md — rolled up $TODAY$" "$R/years/2020.md")"
+assert_eq "body carried"    "1" "$(grep -c '^body-alpha$' "$R/years/2020.md")"
+
+# second run is a no-op
+sum1="$(cksum < "$R/years/2020.md")"
+out2="$(REVIEWS_DIR="$R" bash "$SCRIPTS/rollup.sh")"
+assert_eq "idempotent output" "sessions: no rollup needed
+weeks: no rollup needed
+months: no rollup needed" "$out2"
+assert_eq "idempotent file" "$sum1" "$(cksum < "$R/years/2020.md")"
+
+# appending to an existing year bucket keeps one header
+session "$R" 2020-03-11-1200 "body-beta"
+REVIEWS_DIR="$R" bash "$SCRIPTS/rollup.sh" >/dev/null
+assert_eq "one year header" "1" "$(grep -c '^# Rolled-up reviews — 2020$' "$R/years/2020.md")"
+assert_eq "both bodies"     "2" "$(grep -c '^body-' "$R/years/2020.md")"
+
+# current week stays
+R="$(fresh_reviews)"; session "$R" "$TODAY-1200" "now"
+assert_eq "current stays" "sessions: no rollup needed" "$(REVIEWS_DIR="$R" bash "$SCRIPTS/rollup.sh" | sed -n 1p)"
+
+# volume limit rolls the oldest
+R="$(fresh_reviews)"; for t in 0900 1000 1100; do session "$R" "$TODAY-$t" "v$t"; done
+assert_eq "volume line" "sessions: 1 file rolled up into weeks/$CUR_WEEK.md" "$(REVIEWS_DIR="$R" SESSION_LIMIT=2 bash "$SCRIPTS/rollup.sh" | sed -n 1p)"
+assert_eq "oldest went"  "1" "$(grep -c "^# $TODAY-0900.md — rolled up" "$R/weeks/$CUR_WEEK.md")"
+assert_eq "newer stayed" "2" "$(ls "$R/sessions" | wc -l | tr -d ' ')"
+
+# unparseable name is warned about and kept
+R="$(fresh_reviews)"; printf 'x\n' > "$R/sessions/notes.md"
+err="$(REVIEWS_DIR="$R" SESSION_LIMIT=0 bash "$SCRIPTS/rollup.sh" 2>&1 >/dev/null)"
+assert_eq "warned"  "1" "$(printf '%s\n' "$err" | grep -c 'could not parse timestamp')"
+assert_eq "kept"    "1" "$(ls "$R/sessions/notes.md" | wc -l | tr -d ' ')"
+
 printf '\nTotal: %d pass, %d fail\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
