@@ -3,6 +3,7 @@ set -uo pipefail
 
 TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/self-retro-test.XXXXXX")"
 trap 'rm -rf "$TMPROOT"' EXIT
+export TMPDIR="$TMPROOT/tmp"; mkdir -p "$TMPDIR"
 export HOME="$TMPROOT/home"
 export XDG_CONFIG_HOME="$TMPROOT/config"
 export XDG_CACHE_HOME="$TMPROOT/cache"
@@ -144,10 +145,12 @@ bucket "$S" months 2026-02 10
 assert_eq "collision suffix"  "$S/_archive/months/2026-02.md.zst.2" "$(run_compact "$S/months/2026-02.md" months | sed -n 1p)"
 
 bucket "$S" years 2027 10
+before="$(ls "$TMPDIR" | wc -l | tr -d ' ')"
 out="$(run_compact --dry-run "$S/years/2027.md" years)"; rc=$?
 assert_eq "dry-run exit"      "10" "$rc"
 assert_eq "dry-run silent"    ""   "$out"
 assert_eq "dry-run no archive" "0" "$(ls "$S/_archive/years" 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "dry-run no temp" "$before" "$(ls "$TMPDIR" | wc -l | tr -d ' ')"
 
 printf '# Rolled-up reviews — 2026-03 (compacted 2026-04-01 from 3 source reviews)\n' > "$S/months/2026-03.md"
 for i in 1 2 3 4 5 6 7 8; do printf -- '- bullet %s\n' "$i" >> "$S/months/2026-03.md"; done
