@@ -20,6 +20,7 @@ A set of agent skills for working with pull requests, code review, research and 
 | `open-reviews` | Show the PRs/MRs waiting on your review across GitHub and GitLab. |
 | `open-prs` | List open PRs/MRs for the current repo, grouped by label. |
 | `open-issues` | List open issues for the current repo, grouped by label. |
+| `security-variants` | Check whether a known security fix covers equivalent implementations, with explicit scope and protection evidence. |
 | `rfr` | Draft an "RFR: <link>" message in Slack, or copy it to the clipboard for Microsoft Teams. |
 
 ## Install
