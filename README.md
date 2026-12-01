@@ -13,6 +13,7 @@ A set of agent skills for working with pull requests, code review, research and 
 | `task-estimate` | Estimate token usage for a task prompt, bucket it S/M/L/XL, and produce split prompts at L/XL. |
 | `outside-voice` | Send the current work to a different AI harness for a read-only review and relay it verbatim. |
 | `spec-and-plan` | Drive work through spec, outside review, plan and outside review, then execute on approval. |
+| `architecture-drift` | Compare architecture decisions with base and candidate evidence, distinguishing new, existing and unknown drift. |
 | `open-work` | Show your open PRs/MRs and assigned issues across GitHub and GitLab, joined to local sessions where detectable. |
 | `security-insights` | Aggregate open vulnerability findings for the current repo from its forge and Moderne, merged and ranked, with remediation guidance. |
 | `self-retro` | End-of-session retrospective written to `~/.claude/reviews/<slug>/`, with tiered rollup and compaction of oversize buckets. |
