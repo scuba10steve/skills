@@ -15,6 +15,7 @@ A set of agent skills for working with pull requests, code review, research and 
 | `spec-and-plan` | Drive work through spec, outside review, plan and outside review, then execute on approval. |
 | `open-work` | Show your open PRs/MRs and assigned issues across GitHub and GitLab, joined to local sessions where detectable. |
 | `security-insights` | Aggregate open vulnerability findings for the current repo from its forge and Moderne, merged and ranked, with remediation guidance. |
+| `cve-remediation` | Remediate a specific vulnerability with a repair contract, before/after evidence, independent security tests, and regression checks. |
 | `self-retro` | End-of-session retrospective written to `~/.claude/reviews/<slug>/`, with tiered rollup and compaction of oversize buckets. |
 | `retro-insights` | Cross-project pattern report over past `self-retro` rollups, written to `~/.claude/reviews/_insights/`. |
 | `open-reviews` | Show the PRs/MRs waiting on your review across GitHub and GitLab. |
