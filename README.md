@@ -8,6 +8,7 @@ A set of agent skills for working with pull requests, code review, research and 
 |---|---|
 | `pr` | Create a pull request or merge request from the current branch with safety checks. |
 | `merge-main` | Merge the default branch into the current branch, verify a clean build, and report before pushing. |
+| `resilience-review` | Review error handling and test fault recovery with a bounded, isolated failure matrix. |
 | `clean-comments` | Remove or rewrite noisy, redundant or stale code comments, keeping TODO/FIXME markers and license headers. |
 | `research` | Research an external technical question; every claim carries a verbatim quote from a page that was read. |
 | `task-estimate` | Estimate token usage for a task prompt, bucket it S/M/L/XL, and produce split prompts at L/XL. |
