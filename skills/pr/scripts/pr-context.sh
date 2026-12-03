@@ -665,7 +665,7 @@ pc_template_choose() {
 # pc_template <forge> <root> <base_ref> -> template JSON read from base_ref; worktree_only when only the working tree has one
 pc_template() {
     local forge="$1" root="$2" ref="$3" listing info def alts choice status path wt=false body="" f
-    listing=$(git -C "$root" ls-tree -r --name-only "$ref" 2>/dev/null) || listing=""
+    listing=$(git -C "$root" -c core.quotepath=false ls-tree -r --name-only "$ref" 2>/dev/null) || listing=""
     info=$(jq -nRc --arg forge "$forge" '
         [inputs] as $paths
         | (if $forge == "github"
@@ -673,9 +673,9 @@ pc_template() {
            else [".gitlab/merge_request_templates/default.md"] end) as $locs
         | (if $forge == "github" then "^\\.github/pull_request_template/[^/]+\\.md$"
            else "^\\.gitlab/merge_request_templates/[^/]+\\.md$" end) as $dir
-        | ([$locs[] as $l | ($paths | map(select(ascii_downcase == $l)) | sort | .[0]) | select(. != null)] | .[0]) as $def
-        | {default: $def,
-           alternatives: ($paths | map(select((ascii_downcase | test($dir)) and . != $def)) | sort)}' <<<"$listing")
+        | ([$locs[] as $l | ($paths | map(select(ascii_downcase == $l)) | sort | .[0]) | select(. != null)] | .[0]) as $dflt
+        | {default: $dflt,
+           alternatives: ($paths | map(select((ascii_downcase | test($dir)) and . != $dflt)) | sort)}' <<<"$listing")
     def=$(jq -r '.default // empty' <<<"$info")
     alts=$(jq -c .alternatives <<<"$info")
     choice=$(pc_template_choose "$def" "$alts")
@@ -714,22 +714,18 @@ pc_template_api_file() {
 pc_template_api() {
     local host="$1" project="$2" base="$3" dir=.gitlab/merge_request_templates
     local def="" alts="[]" tree rc name choice status path body=""
-    for name in Default.md default.md; do
-        rc=0; pc_template_api_file "$host" "$project" "$base" "$dir/$name" || rc=$?
-        if (( rc == 0 )); then def="$dir/$name"; body="$PC_TPL_BODY"; break; fi
-        if (( rc != 44 )); then return 2; fi
-    done
     rc=0
     tree=$(PC_CLI_TOLERATE_404=1 pc_cli template glab api -R "$host/$project" \
         "projects/${project//\//%2F}/repository/tree?path=${dir//\//%2F}&ref=$base&per_page=100") || rc=$?
     if (( rc == 0 )); then
-        alts=$(jq -c '[.[] | select(.type == "blob" and (.name | test("\\.md$")) and ((.name | ascii_downcase) != "default.md")) | .path] | sort' <<<"$tree")
+        def=$(jq -r '[.[] | select(.type == "blob" and (.name | ascii_downcase) == "default.md") | .path] | sort | .[0] // empty' <<<"$tree")
+        alts=$(jq -c --arg d "$def" '[.[] | select(.type == "blob" and (.name | test("\\.md$")) and .path != $d) | .path] | sort' <<<"$tree")
     elif (( rc != 44 )); then
         return 2
     fi
     choice=$(pc_template_choose "$def" "$alts")
     status=${choice%%$'\t'*}; path=${choice#*$'\t'}
-    if [[ -n "$path" && -z "$def" ]]; then
+    if [[ -n "$path" ]]; then
         rc=0; pc_template_api_file "$host" "$project" "$base" "$path" || rc=$?
         if (( rc != 0 )); then return 2; fi
         body="$PC_TPL_BODY"

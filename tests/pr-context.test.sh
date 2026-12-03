@@ -513,6 +513,7 @@ TG="$TMPHOME/tplg"; mktpl "$TG" .github/PULL_REQUEST_TEMPLATE.md pull_request_te
 TG2="$TMPHOME/tplg2"; mktpl "$TG2" pull_request_template.md docs/pull_request_template.md
 TG3="$TMPHOME/tplg3"; mktpl "$TG3" docs/pull_request_template.md
 TGA="$TMPHOME/tplga"; mktpl "$TGA" .github/PULL_REQUEST_TEMPLATE/b.md .github/PULL_REQUEST_TEMPLATE/a.md
+TGU="$TMPHOME/tplgu"; mktpl "$TGU" .github/PULL_REQUEST_TEMPLATE/b.md .github/PULL_REQUEST_TEMPLATE/é.md
 TGO="$TMPHOME/tplgo"; mktpl "$TGO" .github/pull_request_template/only.md
 TL="$TMPHOME/tpll"; mktpl "$TL" .gitlab/merge_request_templates/Default.md .gitlab/merge_request_templates/Hotfix.md
 TLO="$TMPHOME/tpllo"; mktpl "$TLO" .gitlab/merge_request_templates/Hotfix.md
@@ -531,6 +532,8 @@ assert_eq "github two alternatives -> choose" choose "$(pc_template github "$TGA
 assert_eq "choose has null body" null "$(pc_template github "$TGA" origin/main | jq .body)"
 assert_eq "choose has null path" null "$(pc_template github "$TGA" origin/main | jq .path)"
 assert_eq "alternatives sorted" '[".github/PULL_REQUEST_TEMPLATE/a.md",".github/PULL_REQUEST_TEMPLATE/b.md"]' "$(pc_template github "$TGA" origin/main | jq -c .alternatives)"
+assert_eq "non-ASCII alternative -> choose" choose "$(pc_template github "$TGU" origin/main | jq -r .status)"
+assert_eq "non-ASCII alternative listed unquoted" ".github/PULL_REQUEST_TEMPLATE/é.md" "$(pc_template github "$TGU" origin/main | jq -r '.alternatives[1]')"
 assert_eq "github one alternative becomes path" ".github/pull_request_template/only.md" "$(pc_template github "$TGO" origin/main | jq -r .path)"
 assert_eq "github one alternative status ok" ok "$(pc_template github "$TGO" origin/main | jq -r .status)"
 assert_eq "one alternative listed" '[".github/pull_request_template/only.md"]' "$(pc_template github "$TGO" origin/main | jq -c .alternatives)"
@@ -580,6 +583,7 @@ assert_contains "api default path encoded" "repository/files/.gitlab%2Fmerge_req
 assert_contains "api tree listing" "repository/tree?path=.gitlab%2Fmerge_request_templates&ref=main&per_page=100" "$(cat "$ARGV_LOG")"
 rm -f "$FIX/glab-file-Default.md.json"
 mkfile Hotfix.md "Fix\n"
+printf '[{"name":"Hotfix.md","type":"blob","path":"%s/Hotfix.md"}]' "$TD" > "$FIX/glab-tree.json"
 ta=$(pc_template_api gitlab.example.com group/project main)
 assert_eq "api one alternative becomes path" "$TD/Hotfix.md" "$(jq -r .path <<<"$ta")"
 assert_eq "api one alternative ok" ok "$(jq -r .status <<<"$ta")"
@@ -595,6 +599,7 @@ ta=$(pc_template_api gitlab.example.com group/project main)
 assert_eq "api missing" missing "$(jq -r .status <<<"$ta")"
 assert_eq "api missing alternatives" '[]' "$(jq -c .alternatives <<<"$ta")"
 assert_eq "api 404s leave no error row" 0 "$(wc -l < "$PC_ERRORS" | tr -d ' ')"
+printf '[{"name":"Default.md","type":"blob","path":"%s/Default.md"}]' "$TD" > "$FIX/glab-tree.json"
 touch "$FIX/fail-file"
 rc=0; out=$(pc_template_api gitlab.example.com group/project main) || rc=$?
 assert_eq "api non-404 file failure returns 2" 2 "$rc"; assert_eq "api failure prints nothing" "" "$out"
@@ -604,6 +609,14 @@ touch "$FIX/fail-tree"
 rc=0; out=$(pc_template_api gitlab.example.com group/project main) || rc=$?
 assert_eq "api tree failure returns 2" 2 "$rc"
 rm -f "$FIX/fail-tree"
+printf '[{"name":"DEFAULT.md","type":"blob","path":"%s/DEFAULT.md"},{"name":"Hotfix.md","type":"blob","path":"%s/Hotfix.md"}]' "$TD" "$TD" > "$FIX/glab-tree.json"
+mkfile DEFAULT.md "Upper\n"
+ta=$(pc_template_api gitlab.example.com group/project main)
+assert_eq "api uppercase DEFAULT.md is the default" "$TD/DEFAULT.md" "$(jq -r .path <<<"$ta")"
+assert_eq "api uppercase default status" ok "$(jq -r .status <<<"$ta")"
+assert_eq "api uppercase default is not an alternative" "[\"$TD/Hotfix.md\"]" "$(jq -c .alternatives <<<"$ta")"
+assert_eq "api uppercase default body" "Upper" "$(jq -r .body <<<"$ta")"
+rm -f "$FIX/glab-tree.json" "$FIX/glab-file-DEFAULT.md.json"
 unset PC_ERRORS
 
 rm -rf "${PC_SCRATCH:-}"
