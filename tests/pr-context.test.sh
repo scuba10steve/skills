@@ -239,10 +239,20 @@ assert_eq "api locate" "CODEOWNERS" "$(pc_codeowners_locate_api gitlab.example.c
 assert_contains "api path url-encoded" "projects/group%2Fproject/repository/files/CODEOWNERS?ref=main" "$(cat "$ARGV_LOG")"
 rm -f "$FIX/glab-file-CODEOWNERS.json"
 : > "$ARGV_LOG"
+: > "$PC_ERRORS"
 rc=0; out=$(pc_codeowners_locate_api gitlab.example.com group/project main) || rc=$?
 assert_eq "api all 404 -> exit 1" 1 "$rc"; assert_eq "api all 404 -> empty" "" "$out"
-assert_contains "api 404 recorded" "HTTP 404" "$(cat "$PC_ERRORS")"
+assert_eq "api 404 is not an error row" 0 "$(wc -l < "$PC_ERRORS" | tr -d ' ')"
 assert_contains "api tried .gitlab location" ".gitlab%2FCODEOWNERS" "$(cat "$ARGV_LOG")"
+cp "$SCRIPT_DIR/fixtures/pr-context/glab-file.json" "$FIX/glab-file-docs_CODEOWNERS.json"
+: > "$PC_ERRORS"
+assert_eq "api root 404 then docs found" "docs/CODEOWNERS" "$(pc_codeowners_locate_api gitlab.example.com group/project main)"
+assert_eq "api root 404 leaves no error row" 0 "$(wc -l < "$PC_ERRORS" | tr -d ' ')"
+touch "$FIX/fail-file"
+rc=0; out=$(pc_codeowners_locate_api gitlab.example.com group/project main) || rc=$?
+assert_eq "api non-404 failure is not 'missing'" 2 "$rc"; assert_eq "api non-404 failure has no path" "" "$out"
+assert_contains "api non-404 failure recorded" "HTTP 500" "$(cat "$PC_ERRORS")"
+rm -f "$FIX/fail-file" "$FIX/glab-file-docs_CODEOWNERS.json"
 unset PC_ERRORS
 assert_eq "crlf file parses" '["@alice"]' "$(printf '*.go @alice\r\n' | pc_codeowners_parse github | jq -c '.entries[0].owners')"
 assert_eq "full-line comment skipped" 0 "$(printf '# c\n' | pc_codeowners_parse github | jq '.entries|length')"
@@ -268,6 +278,13 @@ assert_eq "github backslash pattern invalid" "unsupported on GitHub" "$(printf '
 assert_eq "github negation invalid" "unsupported on GitHub" "$(printf '!x @a\n' | pc_codeowners_parse github | jq -r '.invalid_lines[0].reason')"
 assert_eq "invalid line number and text" '{"line":2,"text":"x/","reason":"no owners and no section default"}' "$(printf '*.go @a\nx/\n' | pc_codeowners_parse gitlab | jq -c '.invalid_lines[0]')"
 assert_eq "gitlab escaped space pattern" 'a\ b' "$(printf 'a\\ b @a\n' | pc_codeowners_parse gitlab | jq -r '.entries[0].pattern')"
+GLOBDIR="$TMPHOME/globdir"; mkdir "$GLOBDIR"; : > "$GLOBDIR/a.go"; : > "$GLOBDIR/b.go"
+assert_eq "glob: pattern * not expanded" '{"pattern":"*","owners":["@b"]}' "$(cd "$GLOBDIR" && printf '* @b\n' | pc_codeowners_parse github | jq -c '.entries[0]|{pattern,owners}')"
+assert_eq "glob: *.go not expanded (gitlab)" '{"pattern":"*.go","owners":["@a"]}' "$(cd "$GLOBDIR" && printf '*.go @a\n' | pc_codeowners_parse gitlab | jq -c '.entries[0]|{pattern,owners}')"
+assert_eq "glob: section defaults not expanded" '["@d"]' "$(cd "$GLOBDIR" && printf '[S] @d\n*.go\n' | pc_codeowners_parse gitlab | jq -c '.entries[0].owners')"
+pc_codeowners_parse github </dev/null >/dev/null
+case "$-" in *f*) noglob_after=on ;; *) noglob_after=off ;; esac
+assert_eq "noglob restored after parse" off "$noglob_after"
 unset PR_CONTEXT_LIB
 
 echo

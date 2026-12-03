@@ -212,12 +212,15 @@ pc_redact() {
 }
 
 # pc_cli <step> <cli> [args...] -> CLI stdout; on failure records an error row and returns its status
+# With PC_CLI_TOLERATE_404=1 a failure whose stderr contains 404 records no row and returns 44.
 pc_cli() {
     local step="$1" cli="$2" errf rc=0
     shift 2
     errf=$(mktemp "${TMPDIR:-/tmp}/pc-cli.XXXXXX")
     env -u GLAB_DEBUG_HTTP -u GH_DEBUG -u DEBUG "$cli" "$@" 2>"$errf" || rc=$?
-    if (( rc != 0 )); then
+    if (( rc != 0 )) && [[ "${PC_CLI_TOLERATE_404:-}" == 1 ]] && grep -q 404 "$errf"; then
+        rc=44
+    elif (( rc != 0 )); then
         jq -nc --arg step "$step" --arg command "$cli $*" --arg text "$(pc_redact < "$errf")" \
             '{step: $step, command: $command, text: $text}' >> "$PC_ERRORS"
     fi
@@ -261,11 +264,14 @@ pc_codeowners_locate() {
 
 # pc_codeowners_locate_api <host> <project> <base> -> relative path of the first GitLab location present on base
 pc_codeowners_locate_api() {
-    local host="$1" project="$2" base="$3" loc locs raw content
+    local host="$1" project="$2" base="$3" loc locs raw content rc
     locs=$(pc_codeowners_locations gitlab)
     while IFS= read -r loc; do
-        raw=$(pc_cli codeowners glab api -R "$host/$project" \
-            "projects/${project//\//%2F}/repository/files/${loc//\//%2F}?ref=$base") || continue
+        rc=0
+        raw=$(PC_CLI_TOLERATE_404=1 pc_cli codeowners glab api -R "$host/$project" \
+            "projects/${project//\//%2F}/repository/files/${loc//\//%2F}?ref=$base") || rc=$?
+        if (( rc == 44 )); then continue; fi
+        if (( rc != 0 )); then return 2; fi
         content=$(jq -r '.content // empty' <<<"$raw" | base64 --decode 2>/dev/null) || continue
         if [[ -n "$content" ]]; then
             printf '%s\n' "$loc"
@@ -283,6 +289,9 @@ pc_codeowners_parse() {
     local -a toks
     local esc='\ ' masked
     local hdr_re='^(\^?)\[([^]]+)\](\[([0-9]+)\])?([[:space:]].*)?$'
+    local had_noglob=0
+    case "$-" in *f*) had_noglob=1 ;; esac
+    set -f
     while IFS= read -r line || [[ -n "$line" ]]; do
         n=$((n+1))
         line="${line%$'\r'}"
@@ -367,6 +376,7 @@ pc_codeowners_parse() {
         fi
         entries+="$cur"$'\t'"$n"$'\t'"$pat"$'\t'"$owners"$'\t'"$exclusion"$'\n'
     done
+    if (( ! had_noglob )); then set +f; fi
     for ((i=0; i<${#s_name[@]}; i++)); do
         secs+="${s_name[i]}"$'\t'"${s_opt[i]}"$'\t'"${s_appr[i]}"$'\t'"${s_def[i]}"$'\t'"${s_line[i]}"$'\n'
     done
