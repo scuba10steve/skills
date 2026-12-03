@@ -105,15 +105,15 @@ pc_resolve() {
 
     ctxdir=$(mktemp -d "${TMPDIR:-/tmp}/pc-ctx.XXXXXX")
     printf '%s' "$files" > "$ctxdir/files"
-    pc_resolve_context "$forge" "$host" "$path" "$target" "$root" "$base" "$base_ref" "$me" "$ctxdir" > "$ctxdir/ctx.json"
+    pc_resolve_context "$forge" "$host" "$path" "$target" "$root" "$base" "$base_ref" "$me" "$ctxdir" "$diff_ok" > "$ctxdir/ctx.json"
     jq -n --arg forge "$forge" --arg host "$host" --arg path "$path" --arg dir "$root" --slurpfile ctx "$ctxdir/ctx.json" \
         --arg base "$base" --arg base_ref "$base_ref" --arg target "$target" --arg me "$me" \
-        --arg files "$files" --argjson diff_ok "$diff_ok" --slurpfile errors "$PC_ERRORS" '
+        --arg files "$files" --arg mesrc "$([[ "$forge" == github ]] && echo "gh api user" || echo "glab api user")" --argjson diff_ok "$diff_ok" --slurpfile errors "$PC_ERRORS" '
         {repo: {forge: $forge, host: $host, path: $path, dir: $dir,
                 base: (if $base == "" then null else $base end),
                 base_ref: (if $base_ref == "" then null else $base_ref end),
                 target: (if $target == "" then null else $target end)},
-         me: (if $me == "" then null else {login: $me} end),
+         me: (if $me == "" then null else {login: $me, source: $mesrc} end),
          changed_files: (if $diff_ok == 1 then [$files | splits("\n") | select(. != "")] else null end),
          errors: $errors} + $ctx[0]'
     rm -rf "$ctxdir"
@@ -739,7 +739,7 @@ pc_template_api() {
 # reviewers, reviewers_source, history, unresolved and template. <workdir>/files holds the changed paths.
 # Every lookup names the target project when one is given.
 pc_resolve_context() {
-    local forge="$1" host="$2" path="$3" target="$4" root="$5" base="$6" base_ref="$7" me="$8" w="$9"
+    local forge="$1" host="$2" path="$3" target="$4" root="$5" base="$6" base_ref="$7" me="$8" w="$9" diff_ok="${10}"
     local proj="${target:-$path}" gref="$base_ref" api=0 co_status=missing co_path="" co_ref="$base_ref" co_wt=false
     local text="" have=0 rc=0 blocked=0 source=none login cnt e n=0 has_eligible=0 known=1
     [[ "$forge" == github || "$forge" == gitlab ]] || known=0
@@ -773,7 +773,7 @@ pc_resolve_context() {
                 co_status=error; pc_note codeowners "cannot read $co_path at $gref"
             fi
         elif grep -q worktree_only "$w/err" 2>/dev/null; then
-            co_wt=true
+            [[ -n "$target" ]] || co_wt=true
         fi
     else
         co_status=error
@@ -782,12 +782,12 @@ pc_resolve_context() {
 
     if (( have )); then
         printf '%s' "$text" | pc_codeowners_parse "$forge" > "$w/parsed.json"
-        pc_codeowners_match "$forge" "$w/parsed.json" "$w/files" > "$w/matches.json"
+        if (( diff_ok )); then pc_codeowners_match "$forge" "$w/parsed.json" "$w/files" > "$w/matches.json"; fi
     fi
 
     if (( known == 0 )); then
         :
-    elif [[ "$co_status" == error ]]; then
+    elif [[ "$co_status" == error ]] || (( diff_ok == 0 )); then
         blocked=1
     else
         if [[ "$co_status" == ok ]]; then
@@ -819,11 +819,11 @@ pc_resolve_context() {
         pc_template_emit missing "" "$base_ref" false '[]' </dev/null > "$w/tpl.json"
     elif (( api )); then
         pc_template_api "$host" "$proj" "$base" > "$w/tpl.json" \
-            || pc_template_emit error "" "api:$proj@$base" false '[]' </dev/null > "$w/tpl.json"
+            || pc_template_emit missing "" "api:$proj@$base" false '[]' </dev/null > "$w/tpl.json"
     elif [[ -n "$gref" ]]; then
-        pc_template "$forge" "$root" "$gref" | jq -c --arg ref "$base_ref" '.ref = $ref' > "$w/tpl.json"
+        pc_template "$forge" "$root" "$gref" | jq -c --arg ref "$base_ref" --argjson t "$([[ -n "$target" ]] && echo true || echo false)" '.ref = $ref | if $t then .worktree_only = false else . end' > "$w/tpl.json"
     else
-        pc_template_emit error "" "" false '[]' </dev/null > "$w/tpl.json"
+        pc_template_emit missing "" "" false '[]' </dev/null > "$w/tpl.json"
     fi
 
     jq -n --arg path "$co_path" --arg ref "$co_ref" --arg status "$co_status" --argjson wt "$co_wt" \

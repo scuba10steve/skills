@@ -163,8 +163,10 @@ unset PC_ERRORS PR_CONTEXT_LIB
 
 out=$(KNOWN_GH=github.com "$BASH" "$SCRIPT" --repo "$REPO")
 assert_eq "me github" alice "$(jq -r .me.login <<<"$out")"
+assert_eq "me github source" "gh api user" "$(jq -r .me.source <<<"$out")"
 out=$(KNOWN_GL=gitlab.example.com "$BASH" "$SCRIPT" --repo "$GLREPO")
 assert_eq "me gitlab" alice "$(jq -r .me.login <<<"$out")"
+assert_eq "me gitlab source" "glab api user" "$(jq -r .me.source <<<"$out")"
 touch "$FIX/fail-me"
 out=$(KNOWN_GH=github.com "$BASH" "$SCRIPT" --repo "$REPO")
 assert_eq "me failure is null" null "$(jq -c .me <<<"$out")"
@@ -302,6 +304,27 @@ rm -f "$FIX/fail-collab"
 e2e "$E2E_ERR"
 assert_eq "negative control: eligible codeowner resolves" codeowners "$(jq -r .reviewers_source <<<"$out")"
 assert_eq "negative control: no unresolved" '[]' "$(jq -c .unresolved <<<"$out")"
+printf '[{"number":1,"reviews":[{"author":{"login":"carol"}}]}]\n' > "$FIX/gh-pr-list.json"
+printf 'carol\n' > "$FIX/gh-collaborators.txt"
+e2e "$E2E_NOCO" --base release
+assert_eq "diff failure leaves changed_files null" null "$(jq -c .changed_files <<<"$out")"
+assert_eq "diff failure -> blocked, no history guess" blocked "$(jq -r .reviewers_source <<<"$out")"
+assert_eq "diff failure clears reviewers" '[]' "$(jq -c .reviewers <<<"$out")"
+assert_eq "diff failure makes no history call" "" "$(grep 'pr list' "$ARGV_LOG")"
+e2e "$E2E_NOCO"
+assert_eq "negative control: diff ok gives history" history "$(jq -r .reviewers_source <<<"$out")"
+E2E_GHT="$TMPHOME/e2e_ght"; mke2e "$E2E_GHT" https://github.com/o/fork.git "" "" ""
+printf '*.go @bob\n' > "$E2E_GHT/CODEOWNERS"
+mkdir -p "$E2E_GHT/.github"; echo wt > "$E2E_GHT/.github/pull_request_template.md"
+GHP="$TMPHOME/e2e_ghp.git"; git clone -q --bare "$E2E_GHT" "$GHP"
+printf '{"clone_url":"file://%s"}\n' "$GHP" > "$FIX/gh-project.json"
+e2e "$E2E_GHT"
+assert_eq "negative control: fork worktree CODEOWNERS seen without target" true "$(jq .codeowners.worktree_only <<<"$out")"
+e2e "$E2E_GHT" --target up/parent
+assert_eq "github --target codeowners worktree_only false" false "$(jq .codeowners.worktree_only <<<"$out")"
+assert_eq "github --target codeowners missing" missing "$(jq -r .codeowners.status <<<"$out")"
+assert_eq "github --target template worktree_only false" false "$(jq .template.worktree_only <<<"$out")"
+rm -f "$FIX/gh-project.json"
 rm -f "$FIX/gh-collaborators.txt"
 echo '[]' > "$FIX/gh-pr-list.json"
 
@@ -339,12 +362,17 @@ assert_eq "api codeowners failure -> error" error "$(jq -r .codeowners.status <<
 assert_eq "api codeowners failure -> blocked" blocked "$(jq -r .reviewers_source <<<"$out")"
 assert_eq "api codeowners failure has no history call" "" "$(grep 'merge_requests' "$ARGV_LOG")"
 assert_eq "api codeowners failure clears reviewers" '[]' "$(jq -c .reviewers <<<"$out")"
+assert_eq "template lookup failure is missing, not a new status" missing "$(jq -r .template.status <<<"$out")"
 rm -f "$FIX/fail-file"
 printf '{"http_url_to_repo":"file://%s"}\n' "$TMPHOME/nonexistent2.git" > "$FIX/glab-project.json"
 e2e "$E2E_GL" --target group/parent
 assert_eq "--target fetch failure nulls files" null "$(jq -c .changed_files <<<"$out")"
 assert_eq "--target fetch failure nulls base_ref" null "$(jq -c .repo.base_ref <<<"$out")"
 assert_eq "--target fetch failure keeps api codeowners" ok "$(jq -r .codeowners.status <<<"$out")"
+assert_eq "--target fetch failure -> blocked" blocked "$(jq -r .reviewers_source <<<"$out")"
+assert_eq "--target fetch failure clears reviewers" '[]' "$(jq -c .reviewers <<<"$out")"
+assert_eq "--target fetch failure has no matches" '[]' "$(jq -c .codeowners.matches <<<"$out")"
+assert_eq "--target fetch failure makes no history call" "" "$(grep 'merge_requests' "$ARGV_LOG")"
 rm -rf "$PD" "$FIX/glab-project.json" "$FIX/glab-members-p1.json" "$FIX/glab-mrs.json"
 echo '[]' > "$FIX/glab-mrs.json"
 
