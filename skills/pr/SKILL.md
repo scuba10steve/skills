@@ -1,6 +1,6 @@
 ---
 name: pr
-description: Create a pull request or merge request from the current branch with safety checks. Use whenever the user wants to create a PR/MR, push and open a PR/MR, submit work for review, or says "create a PR" / "open a PR" / "submit this" / "pr this". Also use when the user types /pr. Handles fork detection, branch verification, conventional commit titles, and project-specific verification.
+description: Create a pull request or merge request from the current branch with safety checks. Use whenever the user wants to create a PR/MR, push and open a PR/MR, submit work for review, or says "create a PR" / "open a PR" / "submit this" / "pr this". Also use when the user types /pr. Handles fork detection, branch verification, conventional commit titles, and project-specific verification, sets assignee and reviewers from CODEOWNERS and fills the repository's PR/MR template.
 ---
 
 # Create Pull Request
@@ -52,6 +52,36 @@ glab repo view -F json --jq '.forked_from_project.path_with_namespace'
 
 **Verify the remote URL** — show the user which repository the PR/MR will target and confirm before proceeding.
 
+### 2b. Resolve assignee, reviewers and template
+
+Run once, where `<skill-dir>` is the directory containing this SKILL.md:
+
+```bash
+bash <skill-dir>/scripts/pr-context.sh [--base <branch>] [--target <parent path>]
+```
+
+Pass `--base` only when the user named a base branch, and `--target` only when step 2 found a GitLab fork. Exit 1 is a bad flag and exit 2 is not a repository or no `origin`: show stderr and stop. Exit 0 prints one JSON document; render it as one block:
+
+```
+Assignee:   alice
+Reviewers:  bob (CODEOWNERS: Maint, src/), carol (CODEOWNERS: Maint, src/)
+Template:   .gitlab/merge_request_templates/Default.md (quick actions: /label ~needs-review)
+Unresolved: security@example.com (email owners cannot be requested)
+Errors:     history: glab api ... — HTTP 500
+```
+
+- Assignee is `me.login`; `me: null` means no assignee. Reviewer sources come from `reviewers[].sources[]` (`codeowners` rows carry `section` and `pattern`, `history` rows carry `count`). Template shows `template.path` and the kept `template.quick_actions`. Unresolved lists each `unresolved[]` token with its `reason`. Errors lists each `errors[]` row as `step: text`. Omit a line that has nothing to show.
+- After the block, one line per `ineligible` row: `dropped: <login> — not a member of <project>`, and one per `unknown` row: `unchecked: <login> — <error text>`.
+- Only `eligible` user rows and `team` rows go on the create command. `ineligible` and `unknown` rows never do.
+- If an error's text contains `x509: OSStatus -26276`, the script ran sandboxed. Say so and re-run that one command with the harness's bypass. Do not guess at the cause.
+
+Then apply the rule for `reviewers_source`:
+
+- `codeowners`: proceed without asking. If any `sources[].expanded` exceeds 5, or the eligible set exceeds 5, print each expanded token with the logins it produced and ask one question with three answers: yes (request all), no (request none from that token), or an edited list.
+- `history`: print `history.candidates` with their counts and ask the same three-way question once.
+- `none`: proceed with no reviewers and say so.
+- `blocked`: report "reviewers could not be resolved" with the errors. Never report it as "no reviewers".
+
 ### 3. Run project verification
 
 Before pushing, detect the project type and run verification. Check for these markers in order:
@@ -79,32 +109,42 @@ If the push is rejected (e.g., needs force push), ask the user — do not force-
 
 ### 5. Create the PR/MR
 
-**GitHub:**
-```bash
-gh pr create --title "<type>: <description>" --body "$(cat <<'EOF'
+**Body.** With `template.status` of `ok`, build the body from `template.body` under one contract:
+
+- Every line of the template is kept, in order.
+- Under each heading, add the content that heading asks for, drawn from the branch's commits and diff.
+- HTML comments are instructions to the author: follow each, then remove it.
+- Replace `<...>` placeholders with the value they name.
+- Leave checkbox lists, tables, prefilled examples and any wording you do not understand exactly as they are.
+- The quick actions remaining in `body` stay verbatim and in place.
+
+Write the result to a temporary file and pass it with `--body-file` (GitHub) or `--description-file` (GitLab). Mention each `quick_actions_dropped` entry in the report as handled by the create flags instead. With `template.status` of `missing`, use the Summary / Test plan body below.
+
+```markdown
 ## Summary
 - <bullet points>
 
 ## Test plan
 - <how to verify>
-EOF
-)"
+```
+
+**GitHub:**
+```bash
+gh pr create --title "<type>: <description>" --body-file <body-file> \
+  --assignee <me.login> --reviewer <login> --reviewer <org/team>
 ```
 
 **GitLab:**
 ```bash
 glab mr create \
   --title "<type>: <description>" \
-  --description "$(cat <<'EOF'
-## Summary
-- <bullet points>
-
-## Test plan
-- <how to verify>
-EOF
-)" \
+  --description-file <body-file> \
+  --assignee <me.login> \
+  --reviewer <login>,<login> \
   --target-branch main
 ```
+
+Repeat `--reviewer` once per reviewer on `gh`; comma-join the logins on `glab`. Omit `--assignee` when `me` is null and `--reviewer` when no reviewer is requested.
 
 For GitLab forks: `--source-branch <current-branch>` is automatic when targeting the parent project via `glab repo view`.
 
@@ -120,11 +160,27 @@ Important constraints:
 
 ### 6. Report
 
-Output the PR/MR URL so the user can review it in their browser.
+Output the PR/MR URL so the user can review it in their browser. Then read the assignee and reviewers back:
+
+```bash
+bash <skill-dir>/scripts/pr-context.sh --verify <number> --expect-assignee <me.login> --expect-reviewers <a,b,...> [--target <parent path>]
+```
+
+Pass `--expect-reviewers ""` when no reviewer was requested, and omit `--expect-assignee` when no assignee was set. Exit 0 is ok, 3 is something expected missing, 2 is the PR/MR could not be read (the document is still emitted, with `errors`).
+
+- Report any `missing` value first (`missing.assignee`, `missing.reviewers`): say what did not land and leave the fix to the user.
+- Then report any `unexpected` value (`unexpected.assignees`, `unexpected.reviewers`) as information only; it never counts as a failure.
+- A reviewer with `state: reviewed` counts as present.
+- `glab mr update --reviewer` undrafts a draft MR. To fix reviewers on a draft MR use the API instead: `PUT projects/:id/merge_requests/:iid` with `reviewer_ids`, which leaves the draft state alone.
 
 ## Edge cases
 
 - **No `gh`/`glab` CLI**: If the platform CLI is not installed, provide the URL to create the PR/MR manually in the browser.
 - **Draft PR/MR**: If the user says "draft" or "wip", add `--draft` (GitHub) or `--draft` (GitLab) to the create command.
 - **Specific base branch**: If the user specifies a target branch, use `--base <branch>` (GitHub) or `--target-branch <branch>` (GitLab) instead of defaulting to `main`.
+- **`[bot]` reviewer on GitHub**: it cannot be requested; name it and leave it off the command.
+- **GitHub team**: a `team` row is requested as `org/team`, and GitHub notifies the team.
+- **GitHub reviewer without write access**: GitHub rejects the request.
+- **GitLab group that failed to expand**: it appears under `unresolved`. Name its members only if the user supplies them.
+- **`template.status` is `choose`**: ask one question listing `template.alternatives`. If the user declines, use the Summary / Test plan body.
 - **Multiple commits**: Use `git log --oneline main..HEAD` and `git diff main...HEAD` to understand the full scope when writing the description — not just the latest commit.
