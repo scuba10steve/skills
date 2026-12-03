@@ -43,6 +43,16 @@ if [[ "$cli" == gh && "$1" == api && "$2" == --hostname && "$4" == repos/*/colla
     echo "HTTP 404: Not Found" >&2
     exit 1
 fi
+if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/*/merge_requests\?* ]]; then
+    [[ -f "$FIX/fail-history" ]] && { echo "HTTP 500" >&2; exit 1; }
+    cat "$FIX/glab-mrs.json"
+    exit 0
+fi
+if [[ "$cli" == gh && "$1" == pr && "$2" == list && "$3" == -R ]]; then
+    [[ -f "$FIX/fail-history" ]] && { echo "HTTP 500" >&2; exit 1; }
+    cat "$FIX/gh-pr-list.json"
+    exit 0
+fi
 if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/* ]]; then
     [[ -f "$FIX/fail-project" ]] && { echo "404 Not Found" >&2; exit 1; }
     cat "$FIX/glab-project.json"

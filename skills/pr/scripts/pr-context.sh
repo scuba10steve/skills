@@ -606,6 +606,32 @@ pc_reviewers_from_matches() {
     rm -f "$res" "$unres" "$elig"
 }
 
+# pc_history <forge> <host> <project> <me> -> JSON {sampled,state,threshold,candidates}; returns 1 on CLI failure
+# Candidates only: eligibility is applied by the caller. Bots and <me> are excluded, ignoring case.
+pc_history() {
+    local forge="$1" host="$2" project="$3" me="$4" raw enc
+    case "$forge" in
+        github) raw=$(pc_cli history gh pr list -R "$host/$project" --state merged --limit 20 --json reviews) || return 1 ;;
+        gitlab) enc=$(jq -rn --arg p "$project" '$p | @uri')
+                raw=$(pc_cli history glab api -R "$host/$project" \
+                    "projects/$enc/merge_requests?state=merged&order_by=merged_at&sort=desc&per_page=20") || return 1 ;;
+        *) return 1 ;;
+    esac
+    jq -c --arg forge "$forge" --arg me "$me" '
+        length as $n
+        | (($n + 1) / 2 | floor) as $t
+        | [.[] | (if $forge == "github" then [.reviews[]? | .author.login // empty]
+                  else [.reviewers[]? | .username // empty] end)
+              | map(select(if $forge == "github" then endswith("[bot]") | not else true end))
+              | map(select($me == "" or (ascii_downcase != ($me | ascii_downcase))))
+              | unique_by(ascii_downcase) | .[]]
+        | group_by(ascii_downcase)
+        | map({login: .[0], count: length})
+        | sort_by(-.count, .login)
+        | map(. + {suggested: (.count >= $t)}) as $c
+        | {sampled: $n, state: "merged", threshold: $t, candidates: $c}' <<<"$raw"
+}
+
 if [[ -z "${PR_CONTEXT_LIB:-}" ]]; then
     trap 'rm -f "${PC_ERRORS:-}"; rm -rf "${PC_SCRATCH:-}"' EXIT
     pc_main "$@"
