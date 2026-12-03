@@ -454,6 +454,153 @@ pc_codeowners_match() {
     return 0
 }
 
+# pc_same_login <a> <b> -> 0 when equal ignoring case
+pc_same_login() {
+    [[ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]]
+}
+
+# pc_classify_token <forge> <token> -> user|group|team|role|email|bot
+pc_classify_token() {
+    local forge="$1" tok="$2"
+    case "$tok" in
+        *\[bot\]) printf 'bot' ;;
+        @@*) printf 'role' ;;
+        @*/*) if [[ "$forge" == gitlab ]]; then printf 'group'; else printf 'team'; fi ;;
+        @*) printf 'user' ;;
+        *@*) printf 'email' ;;
+        *) printf 'user' ;;
+    esac
+}
+
+# pc_members_pages <host> <project> <api-path> -> member objects, one compact JSON per line; non-zero on failure
+pc_members_pages() {
+    local host="$1" project="$2" api="$3" page=1 out n
+    while :; do
+        out=$(pc_cli expand glab api -R "$host/$project" "$api?per_page=100&page=$page") || return 1
+        jq -c '.[]' <<<"$out" || return 1
+        n=$(jq 'length' <<<"$out") || return 1
+        if (( n < 100 )); then break; fi
+        page=$((page+1))
+    done
+    return 0
+}
+
+# pc_expand_group <host> <project> <group-path> -> usernames, one per line
+pc_expand_group() {
+    local rows
+    rows=$(pc_members_pages "$1" "$2" "groups/${3//\//%2F}/members/all") || return 1
+    jq -r '.username' <<<"$rows"
+}
+
+# pc_expand_role <host> <project> <role> -> usernames at or above the role's access level; 2 for an unknown role
+pc_expand_role() {
+    local level rows
+    case "$3" in
+        owner|owners) level=50 ;;
+        maintainer|maintainers) level=40 ;;
+        developer|developers) level=30 ;;
+        *) return 2 ;;
+    esac
+    rows=$(pc_members_pages "$1" "$2" "projects/${2//\//%2F}/members/all") || return 1
+    jq -r --argjson t "$level" 'select(.access_level >= $t) | .username' <<<"$rows"
+}
+
+# pc_eligibility <forge> <host> <project> <login> -> eligible|ineligible|unknown
+pc_eligibility() {
+    local forge="$1" host="$2" project="$3" login="$4" rc=0 rows name
+    pc_scratch_init || { printf 'unknown'; return 0; }
+    case "$forge" in
+        gitlab)
+            if [[ ! -f "$PC_SCRATCH/members" ]]; then
+                rows=$(pc_members_pages "$host" "$project" "projects/${project//\//%2F}/members/all") \
+                    || { printf 'unknown'; return 0; }
+                jq -r '.username' <<<"$rows" > "$PC_SCRATCH/members"
+            fi
+            while IFS= read -r name; do
+                if pc_same_login "$name" "$login"; then printf 'eligible'; return 0; fi
+            done < "$PC_SCRATCH/members"
+            printf 'ineligible' ;;
+        github)
+            PC_CLI_TOLERATE_404=1 pc_cli eligibility gh api --hostname "$host" \
+                "repos/$project/collaborators/$login" >/dev/null || rc=$?
+            case "$rc" in
+                0) printf 'eligible' ;;
+                44) printf 'ineligible' ;;
+                *) printf 'unknown' ;;
+            esac ;;
+        *) printf 'unknown' ;;
+    esac
+    return 0
+}
+
+# pc_reviewers_from_matches <forge> <host> <project> <me> <matches-json-file> -> {reviewers, unresolved, blocked}
+pc_reviewers_from_matches() {
+    local forge="$1" host="$2" project="$3" me="$4" matches="$5"
+    local tok kind name names kept n res unres elig login e blocked=0 reason rc
+    pc_scratch_init || return 1
+    res=$(mktemp "${TMPDIR:-/tmp}/pc-res.XXXXXX")
+    unres=$(mktemp "${TMPDIR:-/tmp}/pc-unres.XXXXXX")
+    elig=$(mktemp "${TMPDIR:-/tmp}/pc-elig.XXXXXX")
+    while IFS= read -r tok; do
+        [[ -n "$tok" ]] || continue
+        kind=$(pc_classify_token "$forge" "$tok")
+        names=""; reason=""; rc=0
+        case "$kind" in
+            email) reason="email owners cannot be requested as reviewers" ;;
+            bot) reason="bot accounts cannot be requested as reviewers" ;;
+            team) printf '%s\t%s\tteam\t\n' "$tok" "${tok#@}" >> "$res"; continue ;;
+            user) names="${tok#@}" ;;
+            group) names=$(pc_expand_group "$host" "$project" "${tok#@}") || rc=1 ;;
+            role)
+                names=$(pc_expand_role "$host" "$project" "${tok#@@}") || rc=$?
+                if (( rc == 2 )); then reason="unknown role"; rc=0; fi ;;
+        esac
+        if [[ -n "$reason" ]]; then
+            jq -nc --arg token "$tok" --arg reason "$reason" '{token: $token, reason: $reason}' >> "$unres"
+            continue
+        fi
+        if (( rc != 0 )); then
+            blocked=1
+            jq -nc --arg token "$tok" '{token: $token, reason: "expansion failed"}' >> "$unres"
+            continue
+        fi
+        kept=""; n=0
+        while IFS= read -r name; do
+            [[ -n "$name" ]] || continue
+            if pc_same_login "$name" "$me"; then continue; fi
+            kept+="$name"$'\n'; n=$((n+1))
+        done <<<"$names"
+        e=""
+        if [[ "$kind" != user ]]; then e="$n"; fi
+        while IFS= read -r name; do
+            [[ -n "$name" ]] || continue
+            printf '%s\t%s\tuser\t%s\n' "$tok" "$name" "$e" >> "$res"
+        done <<<"$kept"
+    done < <(jq -r '[.[] | select(.excluded | not) | .owners[]] | unique | .[]' "$matches")
+    while IFS= read -r login; do
+        [[ -n "$login" ]] || continue
+        e=$(pc_eligibility "$forge" "$host" "$project" "$login")
+        if [[ "$e" == unknown ]]; then blocked=1; fi
+        printf '%s\t%s\n' "$login" "$e" >> "$elig"
+    done < <(awk -F'\t' '$3 == "user" && !seen[tolower($2)]++ { print $2 }' "$res")
+    jq -n --rawfile res "$res" --rawfile elig "$elig" --slurpfile un "$unres" --slurpfile m "$matches" \
+        --argjson blocked "$blocked" '
+        def lines($s): [$s | split("\n")[] | select(. != "") | split("\t")];
+        (reduce lines($elig)[] as $r ({}; .[$r[0] | ascii_downcase] = $r[1])) as $el
+        | [lines($res)[] | {token: .[0], login: .[1], kind: .[2], expanded: (.[3] // "")}] as $rows
+        | def sources($r): [$m[0][] | select((.excluded | not) and (.owners | index($r.token)))
+              | {section, pattern}] | unique
+              | map({kind: "codeowners", section, pattern, token: $r.token}
+                    + (if $r.expanded == "" then {} else {expanded: ($r.expanded | tonumber)} end));
+        {reviewers: ($rows | group_by(.login | ascii_downcase)
+            | map({login: .[0].login, kind: .[0].kind,
+                   eligibility: (if .[0].kind == "team" then "team" else $el[.[0].login | ascii_downcase] end),
+                   sources: (map(sources(.)) | add)})),
+         unresolved: $un,
+         blocked: $blocked == 1}'
+    rm -f "$res" "$unres" "$elig"
+}
+
 if [[ -z "${PR_CONTEXT_LIB:-}" ]]; then
     trap 'rm -f "${PC_ERRORS:-}"; rm -rf "${PC_SCRATCH:-}"' EXIT
     pc_main "$@"

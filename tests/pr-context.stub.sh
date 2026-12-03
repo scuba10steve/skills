@@ -27,6 +27,22 @@ if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/*/reposito
     echo "404 Not Found" >&2
     exit 1
 fi
+if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == groups/*/members/all* ]]; then
+    [[ -f "$FIX/fail-group" ]] && { echo "HTTP 500 Internal Server Error" >&2; exit 1; }
+    cat "$FIX/glab-group-p${4##*page=}.json"
+    exit 0
+fi
+if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/*/members/all* ]]; then
+    [[ -f "$FIX/fail-members" ]] && { echo "HTTP 500 Internal Server Error" >&2; exit 1; }
+    cat "$FIX/glab-members-p${4##*page=}.json"
+    exit 0
+fi
+if [[ "$cli" == gh && "$1" == api && "$2" == --hostname && "$4" == repos/*/collaborators/* ]]; then
+    [[ -f "$FIX/fail-collab" ]] && { echo "x509: OSStatus -26276" >&2; exit 1; }
+    if grep -qix "${4##*/}" "$FIX/gh-collaborators.txt" 2>/dev/null; then exit 0; fi
+    echo "HTTP 404: Not Found" >&2
+    exit 1
+fi
 if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/* ]]; then
     [[ -f "$FIX/fail-project" ]] && { echo "404 Not Found" >&2; exit 1; }
     cat "$FIX/glab-project.json"
