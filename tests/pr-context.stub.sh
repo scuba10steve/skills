@@ -3,6 +3,12 @@
 # Needs ARGV_LOG and FIX; KNOWN_GH and KNOWN_GL name the hosts that count as logged in.
 cli=${0##*/}
 echo "$cli $* DBG=${GLAB_DEBUG_HTTP:-unset}/${GH_DEBUG:-unset}/${DEBUG:-unset}" >> "$ARGV_LOG"
+FX="$FIX"
+fx() { if [[ -f "$FX/$1" ]]; then printf '%s' "$FX/$1"; else printf '%s' "$FIX/$1"; fi; }
+if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/* ]]; then
+    seg=${4#projects/}; seg=${seg%%/*}; seg=${seg%%\?*}
+    [[ -d "$FIX/$seg" ]] && FX="$FIX/$seg"
+fi
 if [[ "$1 $2 $3" == "auth status --hostname" ]]; then
     case "$cli" in gh) known=${KNOWN_GH:-} ;; *) known=${KNOWN_GL:-} ;; esac
     if [[ -n "$known" && "$4" == "$known" ]]; then exit 0; fi
@@ -21,15 +27,15 @@ if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == user ]]; then
 fi
 if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/*/repository/tree\?* ]]; then
     [[ -f "$FIX/fail-tree" ]] && { echo "HTTP 500 Internal Server Error" >&2; exit 1; }
-    if [[ -f "$FIX/glab-tree.json" ]]; then cat "$FIX/glab-tree.json"; exit 0; fi
+    if [[ -f "$(fx "glab-tree.json")" ]]; then cat "$(fx "glab-tree.json")"; exit 0; fi
     echo "404 Not Found" >&2
     exit 1
 fi
 if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/*/repository/files/* ]]; then
     fpath=${4#*/files/}; fpath=${fpath%%\?*}; fpath=${fpath//%2F//}
     [[ -f "$FIX/fail-file" ]] && { echo "HTTP 500 Internal Server Error" >&2; exit 1; }
-    if [[ -f "$FIX/glab-file-${fpath//\//_}.json" ]]; then cat "$FIX/glab-file-${fpath//\//_}.json"; exit 0; fi
-    if [[ -f "$FIX/glab-file-${fpath##*/}.json" ]]; then cat "$FIX/glab-file-${fpath##*/}.json"; exit 0; fi
+    if [[ -f "$(fx "glab-file-${fpath//\//_}.json")" ]]; then cat "$(fx "glab-file-${fpath//\//_}.json")"; exit 0; fi
+    if [[ -f "$(fx "glab-file-${fpath##*/}.json")" ]]; then cat "$(fx "glab-file-${fpath##*/}.json")"; exit 0; fi
     echo "404 Not Found" >&2
     exit 1
 fi
@@ -40,7 +46,7 @@ if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == groups/*/members/al
 fi
 if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/*/members/all* ]]; then
     [[ -f "$FIX/fail-members" ]] && { echo "HTTP 500 Internal Server Error" >&2; exit 1; }
-    cat "$FIX/glab-members-p${4##*page=}.json"
+    cat "$(fx "glab-members-p${4##*page=}.json")"
     exit 0
 fi
 if [[ "$cli" == gh && "$1" == api && "$2" == --hostname && "$4" == repos/*/collaborators/* ]]; then
@@ -51,7 +57,7 @@ if [[ "$cli" == gh && "$1" == api && "$2" == --hostname && "$4" == repos/*/colla
 fi
 if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/*/merge_requests\?* ]]; then
     [[ -f "$FIX/fail-history" ]] && { echo "HTTP 500" >&2; exit 1; }
-    cat "$FIX/glab-mrs.json"
+    cat "$(fx "glab-mrs.json")"
     exit 0
 fi
 if [[ "$cli" == gh && "$1" == pr && "$2" == list && "$3" == -R ]]; then
@@ -61,7 +67,7 @@ if [[ "$cli" == gh && "$1" == pr && "$2" == list && "$3" == -R ]]; then
 fi
 if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/* ]]; then
     [[ -f "$FIX/fail-project" ]] && { echo "404 Not Found" >&2; exit 1; }
-    cat "$FIX/glab-project.json"
+    cat "$(fx "glab-project.json")"
     exit 0
 fi
 if [[ "$cli" == gh && "$1" == api && "$2" == --hostname && "$4" == repos/* ]]; then

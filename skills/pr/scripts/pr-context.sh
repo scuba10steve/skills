@@ -59,7 +59,7 @@ pc_note() {
 
 pc_resolve() {
     local repo="$1" base_arg="$2" target="$3" root url parsed host path forge
-    local base="" base_ref="" diff_ref="" bb me="" files="" rc=0 clone_url fetch_err diff_ok=0
+    local base="" base_ref="" diff_ref="" bb me="" files="" rc=0 clone_url fetch_err diff_ok=0 ctxdir
     root=$(pc_repo_root "$repo") || { echo "Not a git repository: $repo" >&2; return 2; }
     url=$(git -C "$root" remote get-url origin 2>/dev/null) || url=""
     [[ -n "$url" ]] || { echo "No origin remote in $root" >&2; return 2; }
@@ -103,7 +103,10 @@ pc_resolve() {
         github|gitlab) me=$(pc_me "$forge" "$host" "$path") ;;
     esac
 
-    jq -n --arg forge "$forge" --arg host "$host" --arg path "$path" --arg dir "$root" \
+    ctxdir=$(mktemp -d "${TMPDIR:-/tmp}/pc-ctx.XXXXXX")
+    printf '%s' "$files" > "$ctxdir/files"
+    pc_resolve_context "$forge" "$host" "$path" "$target" "$root" "$base" "$base_ref" "$me" "$ctxdir" > "$ctxdir/ctx.json"
+    jq -n --arg forge "$forge" --arg host "$host" --arg path "$path" --arg dir "$root" --slurpfile ctx "$ctxdir/ctx.json" \
         --arg base "$base" --arg base_ref "$base_ref" --arg target "$target" --arg me "$me" \
         --arg files "$files" --argjson diff_ok "$diff_ok" --slurpfile errors "$PC_ERRORS" '
         {repo: {forge: $forge, host: $host, path: $path, dir: $dir,
@@ -112,9 +115,8 @@ pc_resolve() {
                 target: (if $target == "" then null else $target end)},
          me: (if $me == "" then null else {login: $me} end),
          changed_files: (if $diff_ok == 1 then [$files | splits("\n") | select(. != "")] else null end),
-         codeowners: null, reviewers: null, reviewers_source: null,
-         history: null, unresolved: null, template: null,
-         errors: $errors}'
+         errors: $errors} + $ctx[0]'
+    rm -rf "$ctxdir"
 }
 
 pc_repo_root() {
@@ -702,7 +704,7 @@ pc_template_api_file() {
     local host="$1" project="$2" base="$3" fp="$4" raw rc=0 enc
     PC_TPL_BODY=""
     enc=$(jq -rn --arg p "$fp" '$p | @uri')
-    raw=$(PC_CLI_TOLERATE_404=1 pc_cli template glab api -R "$host/$project" \
+    raw=$(PC_CLI_TOLERATE_404=1 pc_cli "${PC_FILE_STEP:-template}" glab api -R "$host/$project" \
         "projects/${project//\//%2F}/repository/files/$enc?ref=$base") || rc=$?
     if (( rc == 44 )); then return 44; fi
     if (( rc != 0 )); then return 2; fi
@@ -731,6 +733,118 @@ pc_template_api() {
         body="$PC_TPL_BODY"
     fi
     printf '%s' "$body" | pc_template_emit "$status" "$path" "api:$project@$base" false "$alts"
+}
+
+# pc_resolve_context <forge> <host> <path> <target> <root> <base> <base_ref> <me> <workdir> -> JSON of codeowners,
+# reviewers, reviewers_source, history, unresolved and template. <workdir>/files holds the changed paths.
+# Every lookup names the target project when one is given.
+pc_resolve_context() {
+    local forge="$1" host="$2" path="$3" target="$4" root="$5" base="$6" base_ref="$7" me="$8" w="$9"
+    local proj="${target:-$path}" gref="$base_ref" api=0 co_status=missing co_path="" co_ref="$base_ref" co_wt=false
+    local text="" have=0 rc=0 blocked=0 source=none login cnt e n=0 has_eligible=0 known=1
+    [[ "$forge" == github || "$forge" == gitlab ]] || known=0
+    if [[ -n "$target" ]]; then
+        if [[ "$forge" == gitlab ]]; then api=1; co_ref="api:$proj@$base"
+        elif [[ -n "$base_ref" ]]; then gref="FETCH_HEAD"; fi
+    fi
+    printf '{"sections":[],"entries":[],"invalid_lines":[]}' > "$w/parsed.json"
+    printf '[]' > "$w/matches.json"
+    printf '{"reviewers":[],"unresolved":[],"blocked":false}' > "$w/rv.json"
+    printf 'null' > "$w/hist.json"
+    : > "$w/hrows"
+
+    if (( known == 0 )); then
+        :
+    elif (( api )); then
+        co_path=$(pc_codeowners_locate_api "$host" "$proj" "$base") || rc=$?
+        case "$rc" in
+            0) rc=0
+               PC_FILE_STEP=codeowners pc_template_api_file "$host" "$proj" "$base" "$co_path" || rc=$?
+               if (( rc == 0 )); then text="$PC_TPL_BODY"; have=1; co_status=ok; else co_status=error; fi ;;
+            1) co_status=missing ;;
+            *) co_status=error ;;
+        esac
+    elif [[ -n "$gref" ]]; then
+        co_path=$(pc_codeowners_locate "$root" "$forge" "$gref" 2>"$w/err") || rc=$?
+        if (( rc == 0 )); then
+            if text=$(git -C "$root" show "$gref:$co_path" 2>/dev/null; printf x); then
+                text=${text%x}; have=1; co_status=ok
+            else
+                co_status=error; pc_note codeowners "cannot read $co_path at $gref"
+            fi
+        elif grep -q worktree_only "$w/err" 2>/dev/null; then
+            co_wt=true
+        fi
+    else
+        co_status=error
+    fi
+    if [[ "$co_status" != ok ]]; then co_path=""; fi
+
+    if (( have )); then
+        printf '%s' "$text" | pc_codeowners_parse "$forge" > "$w/parsed.json"
+        pc_codeowners_match "$forge" "$w/parsed.json" "$w/files" > "$w/matches.json"
+    fi
+
+    if (( known == 0 )); then
+        :
+    elif [[ "$co_status" == error ]]; then
+        blocked=1
+    else
+        if [[ "$co_status" == ok ]]; then
+            pc_reviewers_from_matches "$forge" "$host" "$proj" "$me" "$w/matches.json" > "$w/rv.json" || blocked=1
+            if (( blocked == 0 )) && [[ "$(jq -r .blocked "$w/rv.json")" == true ]]; then blocked=1; fi
+            has_eligible=$(jq '[.reviewers[] | select(.eligibility == "eligible" or .eligibility == "team")] | length' "$w/rv.json")
+        fi
+        if (( blocked == 0 && has_eligible > 0 )); then
+            source=codeowners
+        elif (( blocked == 0 )); then
+            if pc_history "$forge" "$host" "$proj" "$me" > "$w/hist.json"; then
+                while IFS=$'\t' read -r login cnt; do
+                    [[ -n "$login" ]] || continue
+                    if jq -e --arg l "$login" 'any(.reviewers[]; .login | ascii_downcase == ($l | ascii_downcase))' "$w/rv.json" >/dev/null; then continue; fi
+                    e=$(pc_eligibility "$forge" "$host" "$proj" "$login")
+                    if [[ "$e" == unknown ]]; then blocked=1; break; fi
+                    if [[ "$e" == eligible ]]; then n=$((n+1)); fi
+                    printf '%s\t%s\t%s\n' "$login" "$e" "$cnt" >> "$w/hrows"
+                done < <(jq -r '.candidates[] | select(.suggested) | [.login, (.count | tostring)] | @tsv' "$w/hist.json")
+                if (( blocked == 0 && n > 0 )); then source=history; fi
+            else
+                printf 'null' > "$w/hist.json"; blocked=1
+            fi
+        fi
+    fi
+    if (( blocked )); then source=blocked; fi
+
+    if (( known == 0 )) || [[ -z "$base" ]]; then
+        pc_template_emit missing "" "$base_ref" false '[]' </dev/null > "$w/tpl.json"
+    elif (( api )); then
+        pc_template_api "$host" "$proj" "$base" > "$w/tpl.json" \
+            || pc_template_emit error "" "api:$proj@$base" false '[]' </dev/null > "$w/tpl.json"
+    elif [[ -n "$gref" ]]; then
+        pc_template "$forge" "$root" "$gref" | jq -c --arg ref "$base_ref" '.ref = $ref' > "$w/tpl.json"
+    else
+        pc_template_emit error "" "" false '[]' </dev/null > "$w/tpl.json"
+    fi
+
+    jq -n --arg path "$co_path" --arg ref "$co_ref" --arg status "$co_status" --argjson wt "$co_wt" \
+        --arg source "$source" --argjson blocked "$blocked" \
+        --slurpfile p "$w/parsed.json" --slurpfile m "$w/matches.json" --slurpfile rv "$w/rv.json" \
+        --slurpfile hist "$w/hist.json" --slurpfile tpl "$w/tpl.json" --rawfile hrows "$w/hrows" '
+        $rv[0] as $r
+        | [$hrows | split("\n")[] | select(. != "") | split("\t")
+           | {login: .[0], kind: "user", eligibility: .[1], sources: [{kind: "history", count: (.[2] | tonumber)}]}] as $h
+        | ($r.unresolved | map(.token)) as $seen
+        | ([$r.reviewers[] | select(.eligibility == "unknown") | .sources[].token] | unique
+           | map(select(. as $t | $seen | index($t) | not) | {token: ., reason: "eligibility unknown"})) as $unk
+        | {codeowners: {path: (if $path == "" then null else $path end),
+                        ref: (if $ref == "" then null else $ref end),
+                        status: $status, worktree_only: $wt,
+                        sections: $p[0].sections, matches: $m[0], invalid_lines: $p[0].invalid_lines},
+           reviewers: (if $blocked == 1 then [] else $r.reviewers + $h end),
+           reviewers_source: $source,
+           history: $hist[0],
+           unresolved: ($r.unresolved + (if $blocked == 1 then $unk else [] end)),
+           template: $tpl[0]}'
 }
 
 if [[ -z "${PR_CONTEXT_LIB:-}" ]]; then
