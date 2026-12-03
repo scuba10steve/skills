@@ -19,6 +19,12 @@ if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == user ]]; then
     cat "$FIX/glab-user.json"
     exit 0
 fi
+if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/*/repository/files/* ]]; then
+    fpath=${4#*/files/}; fpath=${fpath%%\?*}; fpath=${fpath//%2F//}
+    if [[ -f "$FIX/glab-file-${fpath##*/}.json" ]]; then cat "$FIX/glab-file-${fpath##*/}.json"; exit 0; fi
+    echo "HTTP 404" >&2
+    exit 1
+fi
 if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/* ]]; then
     [[ -f "$FIX/fail-project" ]] && { echo "404 Not Found" >&2; exit 1; }
     cat "$FIX/glab-project.json"

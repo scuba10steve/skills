@@ -235,6 +235,152 @@ pc_me() {
     esac
 }
 
+# pc_codeowners_locations <forge> -> ordered candidate paths, one per line
+pc_codeowners_locations() {
+    case "$1" in
+        github) printf '%s\n' .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS ;;
+        gitlab) printf '%s\n' CODEOWNERS docs/CODEOWNERS .gitlab/CODEOWNERS ;;
+        *) return 1 ;;
+    esac
+}
+
+# pc_codeowners_locate <root> <forge> <base_ref> -> relative path; exit 1 when absent on base_ref
+pc_codeowners_locate() {
+    local root="$1" forge="$2" ref="$3" loc locs worktree=0
+    locs=$(pc_codeowners_locations "$forge") || return 1
+    while IFS= read -r loc; do
+        if git -C "$root" cat-file -e "$ref:$loc" 2>/dev/null; then
+            printf '%s\n' "$loc"
+            return 0
+        fi
+        [[ -f "$root/$loc" ]] && worktree=1
+    done <<<"$locs"
+    if (( worktree )); then echo worktree_only >&2; fi
+    return 1
+}
+
+# pc_codeowners_locate_api <host> <project> <base> -> relative path of the first GitLab location present on base
+pc_codeowners_locate_api() {
+    local host="$1" project="$2" base="$3" loc locs raw content
+    locs=$(pc_codeowners_locations gitlab)
+    while IFS= read -r loc; do
+        raw=$(pc_cli codeowners glab api -R "$host/$project" \
+            "projects/${project//\//%2F}/repository/files/${loc//\//%2F}?ref=$base") || continue
+        content=$(jq -r '.content // empty' <<<"$raw" | base64 --decode 2>/dev/null) || continue
+        if [[ -n "$content" ]]; then
+            printf '%s\n' "$loc"
+            return 0
+        fi
+    done <<<"$locs"
+    return 1
+}
+
+# pc_codeowners_parse <forge> -> JSON {sections, entries, invalid_lines}; CODEOWNERS text on stdin
+pc_codeowners_parse() {
+    local forge="$1" line text n=0 tok pat i found lname lc
+    local s_name=("Code Owners") s_opt=(1) s_appr=(1) s_def=("") s_line=(0)
+    local cur=0 entries="" invalid="" optional appr defaults rest owners exclusion bad secs=""
+    local -a toks
+    local esc='\ ' masked
+    local hdr_re='^(\^?)\[([^]]+)\](\[([0-9]+)\])?([[:space:]].*)?$'
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        n=$((n+1))
+        line="${line%$'\r'}"
+        text="${line#"${line%%[![:space:]]*}"}"
+        text="${text%"${text##*[![:space:]]}"}"
+        if [[ -z "$text" || "$text" == \#* ]]; then continue; fi
+        if [[ "$forge" == github ]]; then
+            text="${text%%[[:space:]]#*}"
+            text="${text%"${text##*[![:space:]]}"}"
+        fi
+        if [[ "$text" =~ $hdr_re ]]; then
+            if [[ "$forge" == github ]]; then
+                invalid+="$n"$'\t'"sections are not supported on GitHub"$'\t'"$text"$'\n'
+                continue
+            fi
+            optional=0
+            if [[ -n "${BASH_REMATCH[1]}" ]]; then optional=1; fi
+            lname="${BASH_REMATCH[2]}"
+            appr="${BASH_REMATCH[4]}"
+            rest="${BASH_REMATCH[5]}"
+            defaults=""
+            for tok in $rest; do
+                if [[ "$tok" == "#" ]]; then continue; fi
+                defaults+="${defaults:+ }$tok"
+            done
+            lc=$(printf '%s' "$lname" | tr '[:upper:]' '[:lower:]')
+            found=-1
+            for ((i=0; i<${#s_name[@]}; i++)); do
+                if [[ "$(printf '%s' "${s_name[i]}" | tr '[:upper:]' '[:lower:]')" == "$lc" ]]; then
+                    found=$i; break
+                fi
+            done
+            if (( found < 0 )); then
+                s_name+=("$lname"); s_opt+=("$optional"); s_appr+=("${appr:-1}")
+                s_def+=("$defaults"); s_line+=("$n")
+                found=$((${#s_name[@]}-1))
+            else
+                if (( optional == 0 )); then s_opt[found]=0; fi
+                if [[ -n "$appr" ]]; then s_appr[found]="$appr"; fi
+                if [[ -n "$defaults" ]]; then s_def[found]="$defaults"; fi
+            fi
+            cur=$found
+            continue
+        fi
+        if [[ "$forge" == gitlab ]]; then
+            masked="${text//"$esc"/$'\001'}"
+            toks=($masked)
+        else
+            toks=($text)
+        fi
+        pat="${toks[0]//$'\001'/$esc}"
+        if [[ "$forge" == github ]] && [[ "$pat" == *\[* || "$pat" == *\\* || "$pat" == !* ]]; then
+            invalid+="$n"$'\t'"unsupported on GitHub"$'\t'"$text"$'\n'
+            continue
+        fi
+        exclusion=0
+        if [[ "$forge" == gitlab && "$pat" == !* ]]; then exclusion=1; pat="${pat#!}"; fi
+        owners=""; bad=0
+        for ((i=1; i<${#toks[@]}; i++)); do
+            tok="${toks[i]}"
+            if [[ "$forge" == gitlab ]]; then
+                if [[ "$tok" == "#" ]]; then continue; fi
+                if [[ "$tok" == @* || "$tok" == *@*.* ]]; then owners+="${owners:+ }$tok"; else bad=1; fi
+            else
+                owners+="${owners:+ }$tok"
+            fi
+        done
+        if (( bad )); then
+            invalid+="$n"$'\t'"not an owner token"$'\t'"$text"$'\n'
+            continue
+        fi
+        if [[ "$forge" == gitlab ]]; then
+            if (( exclusion )); then
+                owners=""
+            elif [[ -z "$owners" ]]; then
+                owners="${s_def[cur]}"
+                if [[ -z "$owners" ]]; then
+                    invalid+="$n"$'\t'"no owners and no section default"$'\t'"$text"$'\n'
+                    continue
+                fi
+            fi
+        fi
+        entries+="$cur"$'\t'"$n"$'\t'"$pat"$'\t'"$owners"$'\t'"$exclusion"$'\n'
+    done
+    for ((i=0; i<${#s_name[@]}; i++)); do
+        secs+="${s_name[i]}"$'\t'"${s_opt[i]}"$'\t'"${s_appr[i]}"$'\t'"${s_def[i]}"$'\t'"${s_line[i]}"$'\n'
+    done
+    jq -n --arg secs "$secs" --arg entries "$entries" --arg invalid "$invalid" '
+        def rows($s): [$s | split("\n")[] | select(. != "") | split("\t")];
+        def words: if . == "" then [] else split(" ") end;
+        (rows($secs)) as $S
+        | {sections: [$S[] | {name: .[0], optional: (.[1] == "1"), approvals: (.[2] | tonumber),
+                              defaults: (.[3] | words), line: (.[4] | tonumber)}],
+           entries: [rows($entries)[] | {section: $S[.[0] | tonumber][0], line: (.[1] | tonumber),
+                                         pattern: .[2], owners: (.[3] | words), exclusion: (.[4] == "1")}],
+           invalid_lines: [rows($invalid)[] | {line: (.[0] | tonumber), text: (.[2:] | join("\t")), reason: .[1]}]}'
+}
+
 if [[ -z "${PR_CONTEXT_LIB:-}" ]]; then
     trap 'rm -f "${PC_ERRORS:-}"' EXIT
     pc_main "$@"

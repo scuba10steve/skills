@@ -205,6 +205,71 @@ printf '{"clone_url":"file://%s"}\n' "$GHPARENT" > "$FIX/gh-project.json"
 out=$(KNOWN_GH=github.com "$BASH" "$SCRIPT" --repo "$GHT" --target up/parent)
 assert_eq "github target changed files" '["src/a.go"]' "$(jq -c .changed_files <<<"$out")"
 
+echo "codeowners parse"
+PR_CONTEXT_LIB=1 source "$SCRIPT"
+mkco() {
+    local dir="$1"; shift
+    local f
+    mkrepo "$dir"
+    echo base > "$dir/README.md"
+    for f in "$@"; do mkdir -p "$dir/$(dirname "$f")"; echo '* @a' > "$dir/$f"; done
+    git -C "$dir" add -A
+    git -C "$dir" commit -q -m co
+    git -C "$dir" update-ref refs/remotes/origin/main HEAD
+}
+R3="$TMPHOME/co3"; mkco "$R3" .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS
+RD="$TMPHOME/codocs"; mkco "$RD" docs/CODEOWNERS .gitlab/CODEOWNERS
+RW="$TMPHOME/cowt"; mkco "$RW"
+mkdir -p "$RW/docs"; echo '* @a' > "$RW/docs/CODEOWNERS"
+RN="$TMPHOME/conone"; mkco "$RN"
+assert_eq "github order .github first" ".github/CODEOWNERS" "$(pc_codeowners_locate "$R3" github origin/main)"
+assert_eq "gitlab order root first" "CODEOWNERS" "$(pc_codeowners_locate "$R3" gitlab origin/main)"
+assert_eq "gitlab order docs before .gitlab" "docs/CODEOWNERS" "$(pc_codeowners_locate "$RD" gitlab origin/main)"
+assert_eq "github skips absent .github" "docs/CODEOWNERS" "$(pc_codeowners_locate "$RD" github origin/main)"
+rc=0; err=$(pc_codeowners_locate "$RW" github origin/main 2>&1 >/dev/null) || rc=$?
+assert_eq "worktree only -> missing" 1 "$rc"; assert_contains "worktree only flagged" worktree_only "$err"
+rc=0; out=$(pc_codeowners_locate "$RN" github origin/main 2>/dev/null) || rc=$?
+assert_eq "none -> exit 1" 1 "$rc"; assert_eq "none -> empty output" "" "$out"
+rc=0; err=$(pc_codeowners_locate "$RN" github origin/main 2>&1 >/dev/null) || rc=$?
+assert_eq "none, nothing in worktree: no flag" "" "$err"
+PC_ERRORS="$TMPHOME/co-errors.jsonl"; : > "$PC_ERRORS"; export PC_ERRORS
+cp "$SCRIPT_DIR/fixtures/pr-context/glab-file.json" "$FIX/glab-file-CODEOWNERS.json"
+: > "$ARGV_LOG"
+assert_eq "api locate" "CODEOWNERS" "$(pc_codeowners_locate_api gitlab.example.com group/project main)"
+assert_contains "api path url-encoded" "projects/group%2Fproject/repository/files/CODEOWNERS?ref=main" "$(cat "$ARGV_LOG")"
+rm -f "$FIX/glab-file-CODEOWNERS.json"
+: > "$ARGV_LOG"
+rc=0; out=$(pc_codeowners_locate_api gitlab.example.com group/project main) || rc=$?
+assert_eq "api all 404 -> exit 1" 1 "$rc"; assert_eq "api all 404 -> empty" "" "$out"
+assert_contains "api 404 recorded" "HTTP 404" "$(cat "$PC_ERRORS")"
+assert_contains "api tried .gitlab location" ".gitlab%2FCODEOWNERS" "$(cat "$ARGV_LOG")"
+unset PC_ERRORS
+assert_eq "crlf file parses" '["@alice"]' "$(printf '*.go @alice\r\n' | pc_codeowners_parse github | jq -c '.entries[0].owners')"
+assert_eq "full-line comment skipped" 0 "$(printf '# c\n' | pc_codeowners_parse github | jq '.entries|length')"
+assert_eq "github trailing comment stripped" '["@a"]' "$(printf '*.js @a # note\n' | pc_codeowners_parse github | jq -c '.entries[0].owners')"
+assert_eq "gitlab inline owner parsed" '["@a","@b"]' "$(printf '*.js @a # @b\n' | pc_codeowners_parse gitlab | jq -c '.entries[0].owners')"
+assert_eq "gitlab inline non-owner invalid" "not an owner token" "$(printf '*.js @a # note\n' | pc_codeowners_parse gitlab | jq -r '.invalid_lines[0].reason')"
+assert_eq "section header parsed" '{"name":"Docs","optional":true,"approvals":2,"defaults":["@d"]}' "$(printf '^[Docs][2] @d\ndocs/\n' | pc_codeowners_parse gitlab | jq -c '.sections[1]|{name,optional,approvals,defaults}')"
+assert_eq "implicit section first" "Code Owners" "$(printf '[A]\n' | pc_codeowners_parse gitlab | jq -r '.sections[0].name')"
+assert_eq "repeated section merges case-insensitively" 2 "$(printf '[A] @x\n[a]\n' | pc_codeowners_parse gitlab | jq '.sections|length')"
+assert_eq "repeated section keeps defaults" '["@x"]' "$(printf '[A] @x\n[a]\nz/\n' | pc_codeowners_parse gitlab | jq -c '.entries[0].owners')"
+assert_eq "repeated section: required wins over optional" false "$(printf '^[A]\n[a]\n' | pc_codeowners_parse gitlab | jq '.sections[1].optional')"
+assert_eq "repeated section: optional when all optional" true "$(printf '^[A]\n^[a]\n' | pc_codeowners_parse gitlab | jq '.sections[1].optional')"
+assert_eq "repeated section entries share one name" '["A","A"]' "$(printf '[A]\nx/ @x\n[a]\ny/ @y\n' | pc_codeowners_parse gitlab | jq -c '[.entries[].section]')"
+assert_eq "github section header invalid" "sections are not supported on GitHub" "$(printf '[A]\n*.go @a\n' | pc_codeowners_parse github | jq -r '.invalid_lines[0].reason')"
+assert_eq "github section header leaves entry unsectioned" "Code Owners" "$(printf '[A]\n*.go @a\n' | pc_codeowners_parse github | jq -r '.entries[0].section')"
+assert_eq "github no-owner entry kept" '[]' "$(printf '/apps/ @a\n/apps/github\n' | pc_codeowners_parse github | jq -c '.entries[1].owners')"
+assert_eq "gitlab no-owner entry invalid" "no owners and no section default" "$(printf 'x/\n' | pc_codeowners_parse gitlab | jq -r '.invalid_lines[0].reason')"
+assert_eq "gitlab no-owner entry takes defaults" '["@d"]' "$(printf '[D] @d\nx/\n' | pc_codeowners_parse gitlab | jq -c '.entries[0].owners')"
+assert_eq "gitlab exclusion entry" true "$(printf '[I] @i\n!infra/vendor/\n' | pc_codeowners_parse gitlab | jq '.entries[0].exclusion')"
+assert_eq "non-exclusion entry" false "$(printf '*.go @a\n' | pc_codeowners_parse gitlab | jq '.entries[0].exclusion')"
+assert_eq "github bracket pattern invalid" "unsupported on GitHub" "$(printf '*.[ch] @a\n' | pc_codeowners_parse github | jq -r '.invalid_lines[0].reason')"
+assert_eq "github backslash pattern invalid" "unsupported on GitHub" "$(printf 'a\\ b @a\n' | pc_codeowners_parse github | jq -r '.invalid_lines[0].reason')"
+assert_eq "github negation invalid" "unsupported on GitHub" "$(printf '!x @a\n' | pc_codeowners_parse github | jq -r '.invalid_lines[0].reason')"
+assert_eq "invalid line number and text" '{"line":2,"text":"x/","reason":"no owners and no section default"}' "$(printf '*.go @a\nx/\n' | pc_codeowners_parse gitlab | jq -c '.invalid_lines[0]')"
+assert_eq "gitlab escaped space pattern" 'a\ b' "$(printf 'a\\ b @a\n' | pc_codeowners_parse gitlab | jq -r '.entries[0].pattern')"
+unset PR_CONTEXT_LIB
+
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
