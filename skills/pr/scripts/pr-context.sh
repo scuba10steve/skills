@@ -44,8 +44,10 @@ pc_main() {
     command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; return 1; }
     PC_ERRORS=$(mktemp "${TMPDIR:-/tmp}/pc-errors.XXXXXX")
     export PC_ERRORS
+    pc_scratch_init || { rm -f "$PC_ERRORS"; return 1; }
     pc_resolve "$repo" "$base" "$target" || rc=$?
     rm -f "$PC_ERRORS"
+    rm -rf "${PC_SCRATCH:-}"
     return "$rc"
 }
 
@@ -391,7 +393,67 @@ pc_codeowners_parse() {
            invalid_lines: [rows($invalid)[] | {line: (.[0] | tonumber), text: (.[2:] | join("\t")), reason: .[1]}]}'
 }
 
+# pc_scratch_init -> ensures $PC_SCRATCH is a throwaway git repository under TMPDIR
+pc_scratch_init() {
+    if [[ -n "${PC_SCRATCH:-}" && -d "$PC_SCRATCH/.git" ]]; then return 0; fi
+    PC_SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/pc-scratch.XXXXXX") || return 1
+    git init -q "$PC_SCRATCH" || return 1
+    mkdir -p "$PC_SCRATCH/.git/info"
+    export PC_SCRATCH
+}
+
+# pc_match_pattern <pattern> -> changed paths (stdin, one per line) that the pattern matches, in input order
+pc_match_pattern() {
+    local pattern="$1" paths
+    pc_scratch_init || return 1
+    paths=$(cat)
+    [[ -n "$paths" ]] || return 0
+    if [[ "$pattern" == \#* ]]; then pattern="\\$pattern"; fi
+    printf '%s\n' "$pattern" > "$PC_SCRATCH/.git/info/exclude"
+    printf '%s\n' "$paths" | tr '\n' '\0' \
+        | git -C "$PC_SCRATCH" -c core.excludesFile=/dev/null check-ignore --no-index -z --stdin \
+        | tr '\0' '\n'
+    return 0
+}
+
+# pc_codeowners_match <forge> <parsed-json-file> <changed-files-file> -> JSON rows {file,section,pattern,line,owners,excluded}
+pc_codeowners_match() {
+    local forge="$1" parsed="$2" changed="$3" table matched next
+    local sec line pat owners exc had_noglob=0
+    case "$-" in *f*) had_noglob=1 ;; esac
+    set -f
+    table=$(mktemp "${TMPDIR:-/tmp}/pc-winners.XXXXXX")
+    matched=$(mktemp "${TMPDIR:-/tmp}/pc-matched.XXXXXX")
+    next=$(mktemp "${TMPDIR:-/tmp}/pc-next.XXXXXX")
+    while IFS=$'\t' read -r sec line pat owners exc; do
+        pc_match_pattern "$pat" < "$changed" > "$matched"
+        [[ -s "$matched" ]] || continue
+        if [[ "$exc" == true ]]; then owners='[]'; fi
+        A_SEC="$sec" A_LINE="$line" A_PAT="$pat" A_OWN="$owners" A_EXC="$exc" \
+        awk -F'\t' -v OFS='\t' '
+            FILENAME == ARGV[1] { if ($0 != "" && !($0 in m)) { m[$0] = 1; ord[++n] = $0 } next }
+            {
+                if (($1 in m) && $2 == ENVIRON["A_SEC"]) {
+                    seen[$1] = 1
+                    if ($6 != "true") { $3 = ENVIRON["A_LINE"]; $4 = ENVIRON["A_PAT"]; $5 = ENVIRON["A_OWN"]; $6 = ENVIRON["A_EXC"] }
+                }
+                print
+            }
+            END {
+                for (i = 1; i <= n; i++) if (!(ord[i] in seen))
+                    print ord[i], ENVIRON["A_SEC"], ENVIRON["A_LINE"], ENVIRON["A_PAT"], ENVIRON["A_OWN"], ENVIRON["A_EXC"]
+            }' "$matched" "$table" > "$next"
+        cp "$next" "$table"
+    done < <(jq -r '. as $d | $d.sections[].name as $s | $d.entries[] | select(.section == $s)
+        | [.section, (.line | tostring), .pattern, (.owners | tojson), (.exclusion | tostring)] | join("\t")' "$parsed")
+    jq -nR '[inputs | split("\t") | {file: .[0], section: .[1], pattern: .[3], line: (.[2] | tonumber),
+        owners: (.[4] | fromjson), excluded: (.[5] == "true")}]' < "$table"
+    rm -f "$table" "$matched" "$next"
+    if (( ! had_noglob )); then set +f; fi
+    return 0
+}
+
 if [[ -z "${PR_CONTEXT_LIB:-}" ]]; then
-    trap 'rm -f "${PC_ERRORS:-}"' EXIT
+    trap 'rm -f "${PC_ERRORS:-}"; rm -rf "${PC_SCRATCH:-}"' EXIT
     pc_main "$@"
 fi

@@ -285,6 +285,47 @@ assert_eq "glob: section defaults not expanded" '["@d"]' "$(cd "$GLOBDIR" && pri
 pc_codeowners_parse github </dev/null >/dev/null
 case "$-" in *f*) noglob_after=on ;; *) noglob_after=off ;; esac
 assert_eq "noglob restored after parse" off "$noglob_after"
+echo "matcher"
+mt() {
+    local forge="$1" co="$2" changed="$3" pj cf out
+    pj=$(mktemp "$TMPHOME/mt-parsed.XXXXXX"); cf=$(mktemp "$TMPHOME/mt-changed.XXXXXX")
+    printf '%s\n' "$co" | pc_codeowners_parse "$forge" > "$pj"
+    printf '%s\n' "$changed" > "$cf"
+    out=$(pc_codeowners_match "$forge" "$pj" "$cf")
+    rm -f "$pj" "$cf"
+    printf '%s\n' "$out"
+}
+files=$'docs/a.md\nsrc/x/y.go\ndocs/my file.md\ninfra/vendor/x.tf\ninfra/main.tf'
+assert_eq "docs/ matches" $'docs/a.md\ndocs/my file.md' "$(printf '%s\n' "$files" | pc_match_pattern 'docs/')"
+assert_eq "path with space matches" "docs/my file.md" "$(printf 'docs/my file.md\n' | pc_match_pattern '*.md')"
+assert_eq "non-ascii path round-trips" $'docs/caf\xc3\xa9.md' "$(printf 'docs/caf\xc3\xa9.md\n' | pc_match_pattern '*.md')"
+assert_eq "anchored" "" "$(printf 'src/docs/a.md\n' | pc_match_pattern '/docs/')"
+assert_eq "double-star matches deep" $'src/x/README.md\nsrc/a/b/c.md' "$(printf 'src/x/README.md\nsrc/a/b/c.md\nsrc/x/y.go\nlib/x.md\n' | pc_match_pattern 'src/**/*.md')"
+assert_eq "double-star leading" $'src/x/README.md\nREADME.md' "$(printf 'src/x/README.md\nREADME.md\nsrc/x/y.go\n' | pc_match_pattern '**/README.md')"
+assert_eq "pattern with glob chars not expanded by shell" "b.go" "$(cd "$GLOBDIR" && printf 'b.go\nz.txt\n' | pc_match_pattern '*.go')"
+assert_eq "empty input yields nothing" "" "$(printf '' | pc_match_pattern '*.go')"
+assert_eq "pattern rewritten per call" "" "$(printf 'a.go\n' | pc_match_pattern '*.go' >/dev/null; printf 'a.go\n' | pc_match_pattern '*.md')"
+assert_eq "last match wins" '["@second"]' "$(mt github $'*.go @first\nsrc/ @second' 'src/x/y.go' | jq -c '.[0].owners')"
+assert_eq "last match wins: winning pattern" 'src/' "$(mt github $'*.go @first\nsrc/ @second' 'src/x/y.go' | jq -r '.[0].pattern')"
+assert_eq "row shape" '{"file":"src/x/y.go","section":"Code Owners","pattern":"*.go","line":1,"owners":["@first"],"excluded":false}' "$(mt github '*.go @first' 'src/x/y.go' | jq -c '.[0]')"
+assert_eq "no match, no row" 0 "$(mt github '*.go @a' 'README.md' | jq 'length')"
+assert_eq "union across sections" 2 "$(mt gitlab $'[A] @a\ndocs/\n[B] @b\ndocs/' 'docs/a.md' | jq 'length')"
+assert_eq "sections keep their own winner" '["A","B"]' "$(mt gitlab $'[A] @a\ndocs/\n[B] @b\ndocs/' 'docs/a.md' | jq -c '[.[].section]')"
+assert_eq "section default applied" '["@d"]' "$(mt gitlab $'[D] @d\ndocs/' 'docs/a.md' | jq -c '.[0].owners')"
+ex=$'[I] @i\ninfra/\n!infra/vendor/'
+assert_eq "exclusion wins in order" true "$(mt gitlab "$ex" $'infra/vendor/x.tf\ninfra/main.tf' | jq '.[]|select(.file=="infra/vendor/x.tf").excluded')"
+assert_eq "excluded row has no owners" '[]' "$(mt gitlab "$ex" $'infra/vendor/x.tf\ninfra/main.tf' | jq -c '.[]|select(.file=="infra/vendor/x.tf").owners')"
+assert_eq "exclusion cannot be re-included" true "$(mt gitlab "$ex"$'\ninfra/vendor/ @again' $'infra/vendor/x.tf\ninfra/main.tf' | jq '.[]|select(.file=="infra/vendor/x.tf").excluded')"
+assert_eq "excluded file keeps no new owners" '[]' "$(mt gitlab "$ex"$'\ninfra/vendor/ @again' $'infra/vendor/x.tf\ninfra/main.tf' | jq -c '.[]|select(.file=="infra/vendor/x.tf").owners')"
+assert_eq "excluded sibling still owned" '["@i"]' "$(mt gitlab "$ex" $'infra/vendor/x.tf\ninfra/main.tf' | jq -c '.[]|select(.file=="infra/main.tf").owners')"
+assert_eq "entry after exclusion cannot replace it" true "$(mt gitlab $'[I] @i\n!infra/vendor/\ninfra/ @late' 'infra/vendor/x.tf' | jq '.[0].excluded')"
+assert_eq "github no-owner clears" '[]' "$(mt github $'/apps/ @a\n/apps/github' 'apps/github/x' | jq -c '.[0].owners')"
+assert_eq "github no-owner is a winner, not excluded" false "$(mt github $'/apps/ @a\n/apps/github' 'apps/github/x' | jq '.[0].excluded')"
+assert_eq "deleted file still matched" 1 "$(mt github '*.go @a' 'gone/deleted.go' | jq 'length')"
+assert_eq "spaced path in rows" '["docs/my file.md"]' "$(mt github 'docs/ @a' 'docs/my file.md' | jq -c '[.[].file]')"
+assert_eq "gitlab escaped-space pattern matches" '["a b/x.md"]' "$(mt gitlab 'a\ b/ @a' 'a b/x.md' | jq -c '[.[].file]')"
+assert_eq "empty changed list" '[]' "$(mt github '*.go @a' '' | jq -c .)"
+rm -rf "${PC_SCRATCH:-}"
 unset PR_CONTEXT_LIB
 
 echo
