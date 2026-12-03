@@ -1,0 +1,13 @@
+{
+  "file_name": "CODEOWNERS",
+  "file_path": "CODEOWNERS",
+  "size": 108,
+  "encoding": "base64",
+  "content_sha256": "37b163db91170200f4c0371f4a40066283dfcc4c7a2eb74b251cbe0416a3d1f7",
+  "ref": "main",
+  "blob_id": "a7c46836f76144559b31fcd297b25b8f4aa2dff7",
+  "commit_id": "b9c3cc55c0eabfeec69b81ad9c290be537fb491e",
+  "last_commit_id": "b9c3cc55c0eabfeec69b81ad9c290be537fb491e",
+  "execute_filemode": false,
+  "content": "Ki5tZCBAYWxpY2UKCltJbmZyYV0gQGFsaWNlCmluZnJhLwohaW5mcmEvdmVuZG9yLwoKXltEb2NzXQpkb2NzLyBAQG1haW50YWluZXIKCi9zaGFyZWQvIEBleGFtcGxlLWdyb3VwL3RlYW0K"
+}

@@ -1,0 +1,15 @@
+HTTP/2.0 204 No Content
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-Example-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-Example-Media-Type, X-Example-SSO, X-Example-Request-Id, Deprecation, Sunset, Warning
+Content-Security-Policy: default-src 'none'
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: example.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept-Encoding, Accept, X-Requested-With
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Example-Api-Version-Selected: 2022-11-28
+X-Example-Media-Type: example.v3; format=json
+X-Xss-Protection: 0
+
+
