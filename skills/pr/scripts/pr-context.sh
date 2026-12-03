@@ -96,15 +96,16 @@ pc_verify() {
             def uniq: reduce .[] as $r ([]; if any(.[]; .login == $r.login and .state == $r.state) then . else . + [$r] end);
             if $forge == "github" then
                 {draft: .isDraft,
-                 assignees: [.assignees[]? | .login],
+                 assignees: [.assignees[]? | .login | select(. != null)],
                  reviewers: ([.reviewRequests[]?
-                              | if .__typename == "Team" then {login: ($org + "/" + .slug), kind: "team", state: "requested"}
-                                else {login: .login, kind: "user", state: "requested"} end]
+                              | if .__typename == "Team" then {login: ((.slug // empty) | $org + "/" + .), kind: "team", state: "requested"}
+                                else {login: .login, kind: "user", state: "requested"} end
+                              | select(.login != null)]
                              + [.reviews[]? | (.author.login // empty) | {login: ., kind: "user", state: "reviewed"}] | uniq)}
             else
                 {draft: .draft,
-                 assignees: [.assignees[]? | .username],
-                 reviewers: [.reviewers[]? | {login: .username, kind: "user", state: "requested"}]}
+                 assignees: [.assignees[]? | .username | select(. != null)],
+                 reviewers: [.reviewers[]? | select(.username != null) | {login: .username, kind: "user", state: "requested"}]}
             end' <<<"$raw" 2>/dev/null) || {
             rc=1
             norm='{"draft":null,"assignees":[],"reviewers":[]}'
@@ -117,14 +118,21 @@ pc_verify() {
         def has($l; $x): any($l[]; lc == ($x | lc));
         def uniqs: reduce .[] as $x ([]; if has(.; $x) then . else . + [$x] end);
         ($n.reviewers | map(.login) | uniqs) as $rl
-        | {assignee: ($e != null and $e.assignee != null and (has($n.assignees; $e.assignee) | not)),
-           reviewers: (if $e == null then [] else [$e.reviewers[] | select(has($rl; .) | not)] end)} as $m
+        | {assignee: ($unreadable == 0 and $e != null and $e.assignee != null and (has($n.assignees; $e.assignee) | not)),
+           reviewers: (if $e == null or $unreadable == 1 then [] else [$e.reviewers[] | select(has($rl; .) | not)] end)} as $m
         | {number: $number, draft: $n.draft, assignees: $n.assignees, reviewers: $n.reviewers,
            expected: $e, missing: $m,
            unexpected: {assignees: [$n.assignees[] | select($e == null or $e.assignee == null or lc != ($e.assignee | lc))],
                         reviewers: [$rl[] | select($e == null or (has($e.reviewers; .) | not))]},
            ok: (if $e == null or $unreadable == 1 then null else ($m.assignee | not) and ($m.reviewers | length == 0) end),
-           errors: $errors}')
+           errors: $errors}') || {
+        pc_note verify "cannot assemble the verify document for $number"
+        jq -n --argjson number "$number" --argjson e "$expect" --slurpfile errors "$PC_ERRORS" \
+            '{number: $number, draft: null, assignees: [], reviewers: [], expected: $e,
+              missing: {assignee: false, reviewers: []}, unexpected: {assignees: [], reviewers: []},
+              ok: null, errors: $errors}'
+        return 2
+    }
     printf '%s\n' "$doc"
     if (( rc != 0 )); then return 2; fi
     if [[ "$(jq -r '.ok' <<<"$doc")" == false ]]; then return 3; fi

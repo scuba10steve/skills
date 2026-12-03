@@ -437,8 +437,10 @@ e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers ""
 assert_eq "unexpected assignee reported" '["frank"]' "$(jq -c .unexpected.assignees <<<"$out")"
 assert_eq "unexpected assignee does not fail" 0 "$rc"
 touch "$FIX/fail-verify"
-e2e "$REPO" --verify 42 --expect-assignee alice
+e2e "$REPO" --verify 42 --expect-assignee alice --expect-reviewers zed
 assert_eq "unreadable exit 2" 2 "$rc"
+assert_eq "unreadable claims nothing missing" '{"assignee":false,"reviewers":[]}' "$(jq -c .missing <<<"$out")"
+assert_eq "unreadable claims nothing unexpected" '{"assignees":[],"reviewers":[]}' "$(jq -c .unexpected <<<"$out")"
 assert_eq "unreadable still emits document" 42 "$(jq .number <<<"$out")"
 assert_eq "unreadable draft null" null "$(jq .draft <<<"$out")"
 assert_eq "unreadable ok null" null "$(jq .ok <<<"$out")"
@@ -446,6 +448,17 @@ assert_eq "unreadable empty arrays" '[[],[]]' "$(jq -c '[.assignees, .reviewers]
 assert_contains "unreadable records error" '"step":"verify"' "$(jq -c .errors <<<"$out")"
 assert_contains "unreadable error text" "HTTP 500" "$(jq -c .errors <<<"$out")"
 rm -f "$FIX/fail-verify"
+ghpr '[{"login":"alice"}]' '[{"foo":1},{"__typename":"User","login":"zed"}]' '[{"author":null,"state":"APPROVED"}]' false
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers zed
+assert_eq "login-less row dropped, document emitted" '[{"login":"zed","kind":"user","state":"requested"}]' "$(jq -c .reviewers <<<"$out")"
+assert_eq "login-less row leaves check intact" 0 "$rc"
+assert_eq "login-less row leaves assignees intact" '["alice"]' "$(jq -c .assignees <<<"$out")"
+printf 'this is not json\n' > "$FIX/gh-pr-view.json"
+e2e "$REPO" --verify 7 --expect-assignee alice
+assert_eq "unparseable payload exit 2" 2 "$rc"
+assert_eq "unparseable payload still emits document" 7 "$(jq .number <<<"$out")"
+assert_eq "unparseable payload ok null" null "$(jq .ok <<<"$out")"
+assert_contains "unparseable payload records error" '"step":"verify"' "$(jq -c .errors <<<"$out")"
 e2e "$GLREPO" --verify 1 --expect-assignee alice --expect-reviewers alice
 assert_eq "gitlab ok exit 0" 0 "$rc"
 assert_eq "gitlab mr view command" "glab mr view 1 -R gitlab.example.com/group/project -F json" "$(grep 'mr view' "$ARGV_LOG" | sed 's/ DBG=.*//')"
