@@ -398,6 +398,7 @@ pc_scratch_init() {
     if [[ -n "${PC_SCRATCH:-}" && -d "$PC_SCRATCH/.git" ]]; then return 0; fi
     PC_SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/pc-scratch.XXXXXX") || return 1
     git init -q "$PC_SCRATCH" || return 1
+    git -C "$PC_SCRATCH" config core.ignorecase false || return 1
     mkdir -p "$PC_SCRATCH/.git/info"
     export PC_SCRATCH
 }

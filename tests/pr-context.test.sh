@@ -303,6 +303,9 @@ assert_eq "anchored" "" "$(printf 'src/docs/a.md\n' | pc_match_pattern '/docs/')
 assert_eq "double-star matches deep" $'src/x/README.md\nsrc/a/b/c.md' "$(printf 'src/x/README.md\nsrc/a/b/c.md\nsrc/x/y.go\nlib/x.md\n' | pc_match_pattern 'src/**/*.md')"
 assert_eq "double-star leading" $'src/x/README.md\nREADME.md' "$(printf 'src/x/README.md\nREADME.md\nsrc/x/y.go\n' | pc_match_pattern '**/README.md')"
 assert_eq "pattern with glob chars not expanded by shell" "b.go" "$(cd "$GLOBDIR" && printf 'b.go\nz.txt\n' | pc_match_pattern '*.go')"
+assert_eq "case-sensitive: same case matches" "README.md" "$(printf 'README.md\n' | pc_match_pattern 'README.md')"
+# discriminating only on case-insensitive hosts (macOS default); passes trivially elsewhere
+assert_eq "case-sensitive: other case does not match" "" "$(printf 'readme.md\n' | pc_match_pattern 'README.md')"
 assert_eq "empty input yields nothing" "" "$(printf '' | pc_match_pattern '*.go')"
 assert_eq "pattern rewritten per call" "" "$(printf 'a.go\n' | pc_match_pattern '*.go' >/dev/null; printf 'a.go\n' | pc_match_pattern '*.md')"
 assert_eq "last match wins" '["@second"]' "$(mt github $'*.go @first\nsrc/ @second' 'src/x/y.go' | jq -c '.[0].owners')"
