@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# forge-stub — stands in for gh and glab (symlinked under both names) in pr-context tests.
+# Needs ARGV_LOG and FIX; KNOWN_GH and KNOWN_GL name the hosts that count as logged in.
+cli=${0##*/}
+echo "$cli $* DBG=${GLAB_DEBUG_HTTP:-unset}/${GH_DEBUG:-unset}/${DEBUG:-unset}" >> "$ARGV_LOG"
+if [[ "$1 $2 $3" == "auth status --hostname" ]]; then
+    case "$cli" in gh) known=${KNOWN_GH:-} ;; *) known=${KNOWN_GL:-} ;; esac
+    if [[ -n "$known" && "$4" == "$known" ]]; then exit 0; fi
+    echo "not logged in" >&2
+    exit 1
+fi
+if [[ "$cli" == gh && "$1" == api && "$2" == --hostname && "$4" == user ]]; then
+    [[ -f "$FIX/fail-me" ]] && { echo boom >&2; exit 1; }
+    if [[ "$*" == *"--jq .login"* ]]; then jq -r .login "$FIX/gh-user.json"; else cat "$FIX/gh-user.json"; fi
+    exit 0
+fi
+if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == user ]]; then
+    [[ -f "$FIX/fail-me" ]] && { echo boom >&2; exit 1; }
+    cat "$FIX/glab-user.json"
+    exit 0
+fi
+echo '[]'
