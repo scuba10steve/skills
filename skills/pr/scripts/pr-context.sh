@@ -465,6 +465,7 @@ pc_classify_token() {
     case "$tok" in
         *\[bot\]) printf 'bot' ;;
         @@*) printf 'role' ;;
+        ?*@*) printf 'email' ;;
         @*/*) if [[ "$forge" == gitlab ]]; then printf 'group'; else printf 'team'; fi ;;
         @*) printf 'user' ;;
         *@*) printf 'email' ;;
@@ -514,12 +515,10 @@ pc_eligibility() {
             if [[ ! -f "$PC_SCRATCH/members" ]]; then
                 rows=$(pc_members_pages "$host" "$project" "projects/${project//\//%2F}/members/all") \
                     || { printf 'unknown'; return 0; }
-                jq -r '.username' <<<"$rows" > "$PC_SCRATCH/members"
+                jq -r '.username' <<<"$rows" | tr '[:upper:]' '[:lower:]' > "$PC_SCRATCH/members"
             fi
-            while IFS= read -r name; do
-                if pc_same_login "$name" "$login"; then printf 'eligible'; return 0; fi
-            done < "$PC_SCRATCH/members"
-            printf 'ineligible' ;;
+            name=$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')
+            if grep -Fxq -- "$name" "$PC_SCRATCH/members"; then printf 'eligible'; else printf 'ineligible'; fi ;;
         github)
             PC_CLI_TOLERATE_404=1 pc_cli eligibility gh api --hostname "$host" \
                 "repos/$project/collaborators/$login" >/dev/null || rc=$?
@@ -552,6 +551,11 @@ pc_reviewers_from_matches() {
             user) names="${tok#@}" ;;
             group) names=$(pc_expand_group "$host" "$project" "${tok#@}") || rc=1 ;;
             role)
+                if [[ "$forge" != gitlab ]]; then
+                    reason="roles are not supported on GitHub"
+                    jq -nc --arg token "$tok" --arg reason "$reason" '{token: $token, reason: $reason}' >> "$unres"
+                    continue
+                fi
                 names=$(pc_expand_role "$host" "$project" "${tok#@@}") || rc=$?
                 if (( rc == 2 )); then reason="unknown role"; rc=0; fi ;;
         esac
@@ -564,12 +568,13 @@ pc_reviewers_from_matches() {
             jq -nc --arg token "$tok" '{token: $token, reason: "expansion failed"}' >> "$unres"
             continue
         fi
-        kept=""; n=0
-        while IFS= read -r name; do
-            [[ -n "$name" ]] || continue
-            if pc_same_login "$name" "$me"; then continue; fi
-            kept+="$name"$'\n'; n=$((n+1))
-        done <<<"$names"
+        if [[ -z "$names" ]]; then
+            jq -nc --arg token "$tok" '{token: $token, reason: "expansion returned no members"}' >> "$unres"
+            continue
+        fi
+        kept=$(ME="$me" awk 'BEGIN { me = tolower(ENVIRON["ME"]) } $0 != "" && tolower($0) != me' <<<"$names")
+        n=0
+        if [[ -n "$kept" ]]; then n=$(printf '%s\n' "$kept" | wc -l | tr -d ' '); fi
         e=""
         if [[ "$kind" != user ]]; then e="$n"; fi
         while IFS= read -r name; do
