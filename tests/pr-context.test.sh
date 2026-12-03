@@ -169,6 +169,42 @@ assert_eq "me failure is null" null "$(jq -c .me <<<"$out")"
 assert_contains "me failure recorded" '"step":"me"' "$(jq -c .errors <<<"$out")"
 rm -f "$FIX/fail-me"
 
+echo "target"
+PARENT="$TMPHOME/parent.git"
+TGREPO="$TMPHOME/tgrepo"; mkorigin "$TGREPO" git@gitlab.example.com:group/fork.git master yes
+git clone -q --bare "$TGREPO" "$PARENT"
+git -C "$TGREPO" update-ref refs/remotes/origin/master HEAD
+printf '{"http_url_to_repo":"file://%s"}\n' "$PARENT" > "$FIX/glab-project.json"
+: > "$ARGV_LOG"
+out=$(KNOWN_GL=gitlab.example.com "$BASH" "$SCRIPT" --repo "$TGREPO" --target group/parent)
+assert_eq "target changed files from parent base" '["src/a.go"]' "$(jq -c .changed_files <<<"$out")"
+assert_eq "target base_ref" "FETCH_HEAD:group/parent/master" "$(jq -r .repo.base_ref <<<"$out")"
+assert_eq "target reported" group/parent "$(jq -r .repo.target <<<"$out")"
+assert_eq "target success has no errors" '[]' "$(jq -c .errors <<<"$out")"
+assert_contains "target lookup is url-encoded" "projects/group%2Fparent" "$(cat "$ARGV_LOG")"
+out=$(KNOWN_GL=gitlab.example.com "$BASH" "$SCRIPT" --repo "$TGREPO")
+assert_eq "no target is null" null "$(jq -c .repo.target <<<"$out")"
+assert_eq "negative control: fork origin/master has nothing ahead" '[]' "$(jq -c .changed_files <<<"$out")"
+printf '{"http_url_to_repo":"file://%s"}\n' "$TMPHOME/nonexistent.git" > "$FIX/glab-project.json"
+out=$(KNOWN_GL=gitlab.example.com "$BASH" "$SCRIPT" --repo "$TGREPO" --target group/parent)
+assert_eq "failed fetch: changed_files null" null "$(jq -c .changed_files <<<"$out")"
+assert_eq "failed fetch: base_ref null" null "$(jq -c .repo.base_ref <<<"$out")"
+assert_eq "failed fetch: target still reported" group/parent "$(jq -r .repo.target <<<"$out")"
+assert_contains "failed fetch recorded" '"step":"target"' "$(jq -c .errors <<<"$out")"
+assert_not_contains "failed fetch did not fall back to fork origin" "no commits ahead" "$(jq -c .errors <<<"$out")"
+touch "$FIX/fail-project"
+out=$(KNOWN_GL=gitlab.example.com "$BASH" "$SCRIPT" --repo "$TGREPO" --target group/parent)
+assert_eq "failed lookup: changed_files null" null "$(jq -c .changed_files <<<"$out")"
+assert_contains "failed lookup recorded" '"step":"target"' "$(jq -c .errors <<<"$out")"
+assert_not_contains "failed lookup did not fall back" "no commits ahead" "$(jq -c .errors <<<"$out")"
+rm -f "$FIX/fail-project"
+GHT="$TMPHOME/ght"; mkorigin "$GHT" https://github.com/o/fork.git main yes
+GHPARENT="$TMPHOME/ghparent.git"; git clone -q --bare "$GHT" "$GHPARENT"
+git -C "$GHT" update-ref refs/remotes/origin/main HEAD
+printf '{"clone_url":"file://%s"}\n' "$GHPARENT" > "$FIX/gh-project.json"
+out=$(KNOWN_GH=github.com "$BASH" "$SCRIPT" --repo "$GHT" --target up/parent)
+assert_eq "github target changed files" '["src/a.go"]' "$(jq -c .changed_files <<<"$out")"
+
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

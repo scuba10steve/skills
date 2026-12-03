@@ -19,4 +19,14 @@ if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == user ]]; then
     cat "$FIX/glab-user.json"
     exit 0
 fi
+if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/* ]]; then
+    [[ -f "$FIX/fail-project" ]] && { echo "404 Not Found" >&2; exit 1; }
+    cat "$FIX/glab-project.json"
+    exit 0
+fi
+if [[ "$cli" == gh && "$1" == api && "$2" == --hostname && "$4" == repos/* ]]; then
+    [[ -f "$FIX/fail-project" ]] && { echo "404 Not Found" >&2; exit 1; }
+    jq -r .clone_url "$FIX/gh-project.json"
+    exit 0
+fi
 echo '[]'

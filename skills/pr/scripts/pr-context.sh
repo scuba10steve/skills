@@ -5,7 +5,7 @@ if [[ -z "${PR_CONTEXT_LIB:-}" ]]; then set -euo pipefail; fi
 
 pc_usage() {
     cat <<'USAGE'
-Usage: pr-context [--repo <path>] [--base <branch>] [--target <clone-url>]
+Usage: pr-context [--repo <path>] [--base <branch>] [--target <project-path>]
                   [--verify <file>] [--expect-assignee <login>]
                   [--expect-reviewers <logins>] [--help]
 
@@ -14,7 +14,7 @@ context needed to pick an assignee, reviewers and a PR/MR template.
 
   --repo <path>              Repository to inspect (default: current directory)
   --base <branch>            Base branch (default: origin/HEAD, then main, then master)
-  --target <clone-url>       Diff against this repository's base branch (fork workflow)
+  --target <project-path>    Diff against this parent project's base branch (fork workflow)
   --verify <file>            Verify an applied PR/MR against this resolved document
   --expect-assignee <login>  With --verify: the assignee that should be set
   --expect-reviewers <list>  With --verify: the reviewers that should be set
@@ -57,7 +57,7 @@ pc_note() {
 
 pc_resolve() {
     local repo="$1" base_arg="$2" target="$3" root url parsed host path forge
-    local base="" base_ref="" bb me="" files="" rc=0 fetch_err
+    local base="" base_ref="" diff_ref="" bb me="" files="" rc=0 clone_url fetch_err diff_ok=0
     root=$(pc_repo_root "$repo") || { echo "Not a git repository: $repo" >&2; return 2; }
     url=$(git -C "$root" remote get-url origin 2>/dev/null) || url=""
     [[ -n "$url" ]] || { echo "No origin remote in $root" >&2; return 2; }
@@ -70,23 +70,30 @@ pc_resolve() {
     if bb=$(pc_base_branch "$root" "$base_arg"); then
         base="${bb%%$'\t'*}"
         base_ref="${bb#*$'\t'}"
+        diff_ref="$base_ref"
         if [[ -n "$target" ]]; then
-            if fetch_err=$(pc_fetch_target_base "$root" "$target" "$base" 2>&1); then
-                base_ref="FETCH_HEAD"
+            base_ref=""; diff_ref=""
+            if clone_url=$(pc_target_url "$forge" "$host" "$target") && [[ -n "$clone_url" ]]; then
+                if fetch_err=$(pc_fetch_target_base "$root" "$clone_url" "$base" 2>&1); then
+                    diff_ref="FETCH_HEAD"
+                    base_ref="FETCH_HEAD:$target/$base"
+                else
+                    pc_note target "$fetch_err"
+                fi
             else
-                pc_note target "$fetch_err"
+                pc_note target "cannot resolve clone url for $target"
             fi
         fi
     else
         pc_note base "no base branch found: origin/HEAD, origin/main and origin/master are all absent"
     fi
 
-    if [[ -n "$base_ref" ]]; then
-        files=$(pc_changed_files "$root" "$base_ref") || rc=$?
+    if [[ -n "$diff_ref" ]]; then
+        files=$(pc_changed_files "$root" "$diff_ref") || rc=$?
         case "$rc" in
-            0) ;;
-            3) pc_note changed_files "no commits ahead of $base_ref" ;;
-            *) pc_note changed_files "cannot diff against $base_ref" ;;
+            0) diff_ok=1 ;;
+            3) diff_ok=1; pc_note changed_files "no commits ahead of $diff_ref" ;;
+            *) pc_note changed_files "cannot diff against $diff_ref" ;;
         esac
     fi
 
@@ -95,13 +102,14 @@ pc_resolve() {
     esac
 
     jq -n --arg forge "$forge" --arg host "$host" --arg path "$path" --arg dir "$root" \
-        --arg base "$base" --arg base_ref "$base_ref" --arg me "$me" --arg files "$files" \
-        --slurpfile errors "$PC_ERRORS" '
+        --arg base "$base" --arg base_ref "$base_ref" --arg target "$target" --arg me "$me" \
+        --arg files "$files" --argjson diff_ok "$diff_ok" --slurpfile errors "$PC_ERRORS" '
         {repo: {forge: $forge, host: $host, path: $path, dir: $dir,
                 base: (if $base == "" then null else $base end),
-                base_ref: (if $base_ref == "" then null else $base_ref end)},
+                base_ref: (if $base_ref == "" then null else $base_ref end),
+                target: (if $target == "" then null else $target end)},
          me: (if $me == "" then null else {login: $me} end),
-         changed_files: [$files | splits("\n") | select(. != "")],
+         changed_files: (if $diff_ok == 1 then [$files | splits("\n") | select(. != "")] else null end),
          codeowners: null, reviewers: null, reviewers_source: null,
          history: null, unresolved: null, template: null,
          errors: $errors}'
@@ -163,6 +171,20 @@ pc_base_branch() {
     fi
     [[ -n "$base" ]] || return 1
     printf '%s\torigin/%s\n' "$base" "$base"
+}
+
+# pc_target_url <forge> <host> <project-path> -> clone URL of the target project; non-zero on failure
+pc_target_url() {
+    local forge="$1" host="$2" target="$3" enc raw
+    case "$forge" in
+        gitlab)
+            enc="${target//\//%2F}"
+            raw=$(pc_cli target glab api -R "$host/$target" "projects/$enc") || return 1
+            jq -r '.http_url_to_repo // empty' <<<"$raw" ;;
+        github)
+            pc_cli target gh api --hostname "$host" "repos/$target" --jq .clone_url ;;
+        *) return 1 ;;
+    esac
 }
 
 # pc_fetch_target_base <root> <clone-url> <base> -> fetches the base into FETCH_HEAD
