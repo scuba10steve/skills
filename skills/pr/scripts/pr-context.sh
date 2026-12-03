@@ -6,7 +6,7 @@ if [[ -z "${PR_CONTEXT_LIB:-}" ]]; then set -euo pipefail; fi
 pc_usage() {
     cat <<'USAGE'
 Usage: pr-context [--repo <path>] [--base <branch>] [--target <project-path>]
-                  [--verify <file>] [--expect-assignee <login>]
+                  [--verify <number>] [--expect-assignee <login>]
                   [--expect-reviewers <logins>] [--help]
 
 Emits one JSON document: repository, current user, changed files and the
@@ -15,7 +15,7 @@ context needed to pick an assignee, reviewers and a PR/MR template.
   --repo <path>              Repository to inspect (default: current directory)
   --base <branch>            Base branch (default: origin/HEAD, then main, then master)
   --target <project-path>    Diff against this parent project's base branch (fork workflow)
-  --verify <file>            Verify an applied PR/MR against this resolved document
+  --verify <number>          Read back this PR/MR and check its assignee and reviewers
   --expect-assignee <login>  With --verify: the assignee that should be set
   --expect-reviewers <list>  With --verify: the reviewers that should be set
   -h, --help                 This help
@@ -23,7 +23,7 @@ USAGE
 }
 
 pc_main() {
-    local repo="." base="" target="" verify="" expect_assignee="" expect_reviewers="" rc=0
+    local repo="." base="" target="" verify="" expect_assignee="" expect_reviewers="" rc=0 have_ea=0 have_er=0
     while (( $# )); do
         case "$1" in
             --repo|--base|--target|--verify|--expect-assignee|--expect-reviewers)
@@ -33,8 +33,8 @@ pc_main() {
                     --base) base="$2" ;;
                     --target) target="$2" ;;
                     --verify) verify="$2" ;;
-                    --expect-assignee) expect_assignee="$2" ;;
-                    --expect-reviewers) expect_reviewers="$2" ;;
+                    --expect-assignee) expect_assignee="$2"; have_ea=1 ;;
+                    --expect-reviewers) expect_reviewers="$2"; have_er=1 ;;
                 esac
                 shift 2 ;;
             -h|--help) pc_usage; return 0 ;;
@@ -45,7 +45,11 @@ pc_main() {
     PC_ERRORS=$(mktemp "${TMPDIR:-/tmp}/pc-errors.XXXXXX")
     export PC_ERRORS
     pc_scratch_init || { rm -f "$PC_ERRORS"; return 1; }
-    pc_resolve "$repo" "$base" "$target" || rc=$?
+    if [[ -n "$verify" ]]; then
+        pc_verify_run "$repo" "$target" "$verify" "$have_ea" "$expect_assignee" "$have_er" "$expect_reviewers" || rc=$?
+    else
+        pc_resolve "$repo" "$base" "$target" || rc=$?
+    fi
     rm -f "$PC_ERRORS"
     rm -rf "${PC_SCRATCH:-}"
     return "$rc"
@@ -55,6 +59,76 @@ pc_main() {
 pc_note() {
     jq -nc --arg step "$1" --arg text "$(printf '%s' "$2" | pc_redact)" \
         '{step: $step, text: $text}' >> "$PC_ERRORS"
+}
+
+# pc_verify_run <repo> <target> <number> <have_assignee> <assignee> <have_reviewers> <reviewers>
+pc_verify_run() {
+    local repo="$1" target="$2" number="$3" have_ea="$4" ea="$5" have_er="$6" er="$7"
+    local root url parsed host path forge expect=null
+    [[ "$number" =~ ^[0-9]+$ ]] || { echo "--verify needs a PR/MR number: $number" >&2; return 1; }
+    root=$(pc_repo_root "$repo") || { echo "Not a git repository: $repo" >&2; return 2; }
+    url=$(git -C "$root" remote get-url origin 2>/dev/null) || url=""
+    [[ -n "$url" ]] || { echo "No origin remote in $root" >&2; return 2; }
+    parsed=$(pc_parse_remote "$url")
+    [[ -n "$parsed" ]] || { echo "Cannot parse origin url: $url" >&2; return 2; }
+    host="${parsed%%$'\t'*}"
+    path="${parsed#*$'\t'}"
+    forge=$(pc_detect_forge "$host")
+    if (( have_ea || have_er )); then
+        expect=$(jq -nc --arg ea "$ea" --arg er "$er" '
+            {assignee: (if $ea == "" then null else $ea end),
+             reviewers: ($er | split(",") | map(gsub("^\\s+|\\s+$"; "") | select(. != "")))}')
+    fi
+    pc_verify "$forge" "$host" "${target:-$path}" "$number" "$expect"
+}
+
+# pc_verify <forge> <host> <project> <number> <expect-json> -> verify document; exit 0 ok, 3 missing, 2 unreadable
+pc_verify() {
+    local forge="$1" host="$2" project="$3" number="$4" expect="$5" raw="" rc=0 doc
+    local norm='{"draft":null,"assignees":[],"reviewers":[]}'
+    case "$forge" in
+        github) raw=$(pc_cli verify gh pr view "$number" -R "$host/$project" --json assignees,reviewRequests,reviews,isDraft) || rc=$? ;;
+        gitlab) raw=$(pc_cli verify glab mr view "$number" -R "$host/$project" -F json) || rc=$? ;;
+        *) rc=1; pc_note verify "cannot read $number: unknown forge for $host" ;;
+    esac
+    if (( rc == 0 )); then
+        norm=$(jq -c --arg forge "$forge" --arg org "${project%%/*}" '
+            def uniq: reduce .[] as $r ([]; if any(.[]; .login == $r.login and .state == $r.state) then . else . + [$r] end);
+            if $forge == "github" then
+                {draft: .isDraft,
+                 assignees: [.assignees[]? | .login],
+                 reviewers: ([.reviewRequests[]?
+                              | if .__typename == "Team" then {login: ($org + "/" + .slug), kind: "team", state: "requested"}
+                                else {login: .login, kind: "user", state: "requested"} end]
+                             + [.reviews[]? | (.author.login // empty) | {login: ., kind: "user", state: "reviewed"}] | uniq)}
+            else
+                {draft: .draft,
+                 assignees: [.assignees[]? | .username],
+                 reviewers: [.reviewers[]? | {login: .username, kind: "user", state: "requested"}]}
+            end' <<<"$raw" 2>/dev/null) || {
+            rc=1
+            norm='{"draft":null,"assignees":[],"reviewers":[]}'
+            pc_note verify "cannot parse the response for $number"
+        }
+    fi
+    doc=$(jq -n --argjson number "$number" --argjson n "$norm" --argjson e "$expect" \
+        --argjson unreadable "$(( rc != 0 ))" --slurpfile errors "$PC_ERRORS" '
+        def lc: ascii_downcase;
+        def has($l; $x): any($l[]; lc == ($x | lc));
+        def uniqs: reduce .[] as $x ([]; if has(.; $x) then . else . + [$x] end);
+        ($n.reviewers | map(.login) | uniqs) as $rl
+        | {assignee: ($e != null and $e.assignee != null and (has($n.assignees; $e.assignee) | not)),
+           reviewers: (if $e == null then [] else [$e.reviewers[] | select(has($rl; .) | not)] end)} as $m
+        | {number: $number, draft: $n.draft, assignees: $n.assignees, reviewers: $n.reviewers,
+           expected: $e, missing: $m,
+           unexpected: {assignees: [$n.assignees[] | select($e == null or $e.assignee == null or lc != ($e.assignee | lc))],
+                        reviewers: [$rl[] | select($e == null or (has($e.reviewers; .) | not))]},
+           ok: (if $e == null or $unreadable == 1 then null else ($m.assignee | not) and ($m.reviewers | length == 0) end),
+           errors: $errors}')
+    printf '%s\n' "$doc"
+    if (( rc != 0 )); then return 2; fi
+    if [[ "$(jq -r '.ok' <<<"$doc")" == false ]]; then return 3; fi
+    return 0
 }
 
 pc_resolve() {

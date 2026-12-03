@@ -75,4 +75,14 @@ if [[ "$cli" == gh && "$1" == api && "$2" == --hostname && "$4" == repos/* ]]; t
     jq -r .clone_url "$FIX/gh-project.json"
     exit 0
 fi
+if [[ "$cli" == gh && "$1 $2" == "pr view" && "$4" == -R ]]; then
+    [[ -f "$FIX/fail-verify" ]] && { echo "HTTP 500" >&2; exit 1; }
+    cat "$FIX/gh-pr-view.json"
+    exit 0
+fi
+if [[ "$cli" == glab && "$1 $2" == "mr view" && "$4" == -R ]]; then
+    [[ -f "$FIX/fail-verify" ]] && { echo "HTTP 500" >&2; exit 1; }
+    cat "$FIX/glab-mr-view.json"
+    exit 0
+fi
 echo '[]'

@@ -376,6 +376,95 @@ assert_eq "--target fetch failure makes no history call" "" "$(grep 'merge_reque
 rm -rf "$PD" "$FIX/glab-project.json" "$FIX/glab-members-p1.json" "$FIX/glab-mrs.json"
 echo '[]' > "$FIX/glab-mrs.json"
 
+echo "verify"
+CAP="$SCRIPT_DIR/fixtures/pr-context"
+cp "$CAP/gh-pr-view.json" "$FIX/gh-pr-view.json"
+cp "$CAP/glab-mr-view.json" "$FIX/glab-mr-view.json"
+ghpr() { printf '{"assignees":%s,"reviewRequests":%s,"reviews":%s,"isDraft":%s}\n' "$1" "$2" "$3" "$4" > "$FIX/gh-pr-view.json"; }
+ghpr '[{"login":"alice"}]' '[{"__typename":"User","login":"zed"}]' '[]' false
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers zed
+assert_eq "ok exit 0" 0 "$rc"; assert_eq "ok true" true "$(jq .ok <<<"$out")"
+assert_eq "gh pr view command" "gh pr view 7 -R github.com/o/r --json assignees,reviewRequests,reviews,isDraft" "$(grep 'pr view' "$ARGV_LOG" | sed 's/ DBG=.*//')"
+assert_eq "document number" 7 "$(jq .number <<<"$out")"
+assert_eq "document reviewers" '[{"login":"zed","kind":"user","state":"requested"}]' "$(jq -c .reviewers <<<"$out")"
+assert_eq "document expected" '{"assignee":"alice","reviewers":["zed"]}' "$(jq -c .expected <<<"$out")"
+assert_eq "no resolve document in verify mode" null "$(jq '.repo' <<<"$out")"
+e2e "$REPO" --verify 7 --expect-assignee bob --expect-reviewers zed
+assert_eq "missing assignee exit 3" 3 "$rc"; assert_eq "missing assignee flagged" true "$(jq .missing.assignee <<<"$out")"
+assert_eq "missing assignee leaves ok false" false "$(jq .ok <<<"$out")"
+e2e "$REPO" --verify 7 --expect-assignee ALICE --expect-reviewers ZED
+assert_eq "logins compare ignoring case" 0 "$rc"
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers zed,yan
+assert_eq "missing reviewer exit 3" 3 "$rc"; assert_eq "missing reviewer named" '["yan"]' "$(jq -c .missing.reviewers <<<"$out")"
+ghpr '[{"login":"alice"}]' '[]' '[]' false
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers zed
+assert_eq "missing reviewer exit 3 (none requested)" 3 "$rc"; assert_eq "missing reviewer zed named" '["zed"]' "$(jq -c .missing.reviewers <<<"$out")"
+ghpr '[{"login":"alice"}]' '[{"__typename":"User","login":"zed"}]' '[]' false
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers zed
+assert_eq "same input passes" 0 "$rc"
+ghpr '[{"login":"alice"}]' '[]' '[{"author":{"login":"erin"},"state":"APPROVED"}]' false
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers erin
+assert_eq "reviewed counts as present" 0 "$rc"
+assert_eq "reviewed row state" '[{"login":"erin","kind":"user","state":"reviewed"}]' "$(jq -c .reviewers <<<"$out")"
+ghpr '[{"login":"alice"}]' '[{"__typename":"Team","name":"Team","slug":"team"}]' '[]' false
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers o/team
+assert_eq "team expectation passes" 0 "$rc"
+assert_eq "team normalised" "o/team" "$(jq -r '.reviewers[]|select(.kind=="team").login' <<<"$out")"
+ghpr '[{"login":"alice"}]' '[{"login":"zed"}]' '[{"author":{"login":"erin"},"state":"APPROVED"}]' true
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers zed
+assert_eq "unexpected reported" '["erin"]' "$(jq -c .unexpected.reviewers <<<"$out")"
+assert_eq "unexpected does not fail" 0 "$rc"
+assert_eq "row without typename is a user" user "$(jq -r '.reviewers[]|select(.login=="zed").kind' <<<"$out")"
+assert_eq "github draft read" true "$(jq .draft <<<"$out")"
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers ""
+assert_eq "expect empty string" '["zed","erin"]' "$(jq -c .unexpected.reviewers <<<"$out")"
+assert_eq "expect empty string expected" '[]' "$(jq -c .expected.reviewers <<<"$out")"
+assert_eq "expect empty string passes" 0 "$rc"
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers "zed, erin"
+assert_eq "expect list trims spaces" '[]' "$(jq -c .missing.reviewers <<<"$out")"
+assert_eq "expect list trims spaces passes" 0 "$rc"
+e2e "$REPO" --verify 7
+assert_eq "no expect -> null ok" null "$(jq .ok <<<"$out")"
+assert_eq "no expect -> null expected" null "$(jq .expected <<<"$out")"
+assert_eq "no expect -> exit 0" 0 "$rc"
+assert_eq "no expect -> empty missing" '{"assignee":false,"reviewers":[]}' "$(jq -c .missing <<<"$out")"
+assert_eq "no expect -> unexpected computed" '["zed","erin"]' "$(jq -c .unexpected.reviewers <<<"$out")"
+e2e "$REPO" --verify 7 --expect-reviewers zed
+assert_eq "assignee not expected -> not checked" 0 "$rc"
+assert_eq "assignee not expected -> unexpected listed" '["alice"]' "$(jq -c .unexpected.assignees <<<"$out")"
+ghpr '[{"login":"alice"},{"login":"frank"}]' '[]' '[]' false
+e2e "$REPO" --verify 7 --expect-assignee alice --expect-reviewers ""
+assert_eq "unexpected assignee reported" '["frank"]' "$(jq -c .unexpected.assignees <<<"$out")"
+assert_eq "unexpected assignee does not fail" 0 "$rc"
+touch "$FIX/fail-verify"
+e2e "$REPO" --verify 42 --expect-assignee alice
+assert_eq "unreadable exit 2" 2 "$rc"
+assert_eq "unreadable still emits document" 42 "$(jq .number <<<"$out")"
+assert_eq "unreadable draft null" null "$(jq .draft <<<"$out")"
+assert_eq "unreadable ok null" null "$(jq .ok <<<"$out")"
+assert_eq "unreadable empty arrays" '[[],[]]' "$(jq -c '[.assignees, .reviewers]' <<<"$out")"
+assert_contains "unreadable records error" '"step":"verify"' "$(jq -c .errors <<<"$out")"
+assert_contains "unreadable error text" "HTTP 500" "$(jq -c .errors <<<"$out")"
+rm -f "$FIX/fail-verify"
+e2e "$GLREPO" --verify 1 --expect-assignee alice --expect-reviewers alice
+assert_eq "gitlab ok exit 0" 0 "$rc"
+assert_eq "gitlab mr view command" "glab mr view 1 -R gitlab.example.com/group/project -F json" "$(grep 'mr view' "$ARGV_LOG" | sed 's/ DBG=.*//')"
+assert_eq "gitlab draft read" false "$(jq .draft <<<"$out")"
+assert_eq "gitlab reviewers" '[{"login":"alice","kind":"user","state":"requested"}]' "$(jq -c .reviewers <<<"$out")"
+assert_eq "gitlab assignees" '["alice"]' "$(jq -c .assignees <<<"$out")"
+jq '.draft = true | .reviewers = [{"username":"bob"}]' "$CAP/glab-mr-view.json" > "$FIX/glab-mr-view.json"
+e2e "$GLREPO" --verify 1 --expect-assignee alice --expect-reviewers alice
+assert_eq "gitlab draft true" true "$(jq .draft <<<"$out")"
+assert_eq "gitlab missing reviewer exit 3" 3 "$rc"
+assert_eq "gitlab missing reviewer named" '["alice"]' "$(jq -c .missing.reviewers <<<"$out")"
+assert_eq "gitlab unexpected reviewer" '["bob"]' "$(jq -c .unexpected.reviewers <<<"$out")"
+cp "$CAP/glab-mr-view.json" "$FIX/glab-mr-view.json"
+printf '{"http_url_to_repo":"file://%s"}\n' "$TMPHOME/nonexistent3.git" > "$FIX/glab-project.json"
+e2e "$GLREPO" --verify 1 --target group/parent
+assert_eq "--target verify reads the parent mr" "glab mr view 1 -R gitlab.example.com/group/parent -F json" "$(grep 'mr view' "$ARGV_LOG" | sed 's/ DBG=.*//')"
+assert_eq "--target verify exit 0" 0 "$rc"
+rm -f "$FIX/glab-project.json" "$FIX/gh-pr-view.json" "$FIX/glab-mr-view.json"
+
 echo "codeowners parse"
 PR_CONTEXT_LIB=1 source "$SCRIPT"
 mkco() {
