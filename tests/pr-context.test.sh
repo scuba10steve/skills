@@ -492,6 +492,120 @@ rc=0; out=$(pc_history github github.com o/r alice) || rc=$?
 assert_eq "github history failure returns 1" 1 "$rc"
 rm -f "$FIX/fail-history"
 unset PC_ERRORS
+echo "template"
+# mktpl <dir> <file>... : files committed and exposed as origin/main; "name=text" sets content
+mktpl() {
+    local dir="$1"; shift
+    local f name text
+    mkrepo "$dir"
+    echo base > "$dir/README.md"
+    for f in "$@"; do
+        name=${f%%=*}; text="tpl $name"
+        [[ "$f" == *=* ]] && text=${f#*=}
+        mkdir -p "$dir/$(dirname "$name")"
+        printf '%b' "$text" > "$dir/$name"
+    done
+    git -C "$dir" add -A
+    git -C "$dir" commit -q -m tpl
+    git -C "$dir" update-ref refs/remotes/origin/main HEAD
+}
+TG="$TMPHOME/tplg"; mktpl "$TG" .github/PULL_REQUEST_TEMPLATE.md pull_request_template.md
+TG2="$TMPHOME/tplg2"; mktpl "$TG2" pull_request_template.md docs/pull_request_template.md
+TG3="$TMPHOME/tplg3"; mktpl "$TG3" docs/pull_request_template.md
+TGA="$TMPHOME/tplga"; mktpl "$TGA" .github/PULL_REQUEST_TEMPLATE/b.md .github/PULL_REQUEST_TEMPLATE/a.md
+TGO="$TMPHOME/tplgo"; mktpl "$TGO" .github/pull_request_template/only.md
+TL="$TMPHOME/tpll"; mktpl "$TL" .gitlab/merge_request_templates/Default.md .gitlab/merge_request_templates/Hotfix.md
+TLO="$TMPHOME/tpllo"; mktpl "$TLO" .gitlab/merge_request_templates/Hotfix.md
+TLC="$TMPHOME/tpllc"; mktpl "$TLC" .gitlab/merge_request_templates/Hotfix.md .gitlab/merge_request_templates/Bug.md
+TLL="$TMPHOME/tplll"; mktpl "$TLL" .gitlab/merge_request_templates/default.md
+TM="$TMPHOME/tplm"; mktpl "$TM"
+TW="$TMPHOME/tplw"; mktpl "$TW"; mkdir -p "$TW/.github"; echo x > "$TW/.github/pull_request_template.md"
+TQ="$TMPHOME/tplq"; mktpl "$TQ" ".github/pull_request_template.md=Title\r\n/label ~x\r\n  /assign me\n/reviewer @b\n/assigned_things stay\nbody\n"
+assert_eq "github .github first (case-insensitive)" ".github/PULL_REQUEST_TEMPLATE.md" "$(pc_template github "$TG" origin/main | jq -r .path)"
+assert_eq "github root before docs" "pull_request_template.md" "$(pc_template github "$TG2" origin/main | jq -r .path)"
+assert_eq "github docs last" "docs/pull_request_template.md" "$(pc_template github "$TG3" origin/main | jq -r .path)"
+assert_eq "github default status ok" ok "$(pc_template github "$TG" origin/main | jq -r .status)"
+assert_eq "github default body" "tpl .github/PULL_REQUEST_TEMPLATE.md" "$(pc_template github "$TG" origin/main | jq -r .body)"
+assert_eq "ref echoes base_ref" origin/main "$(pc_template github "$TG" origin/main | jq -r .ref)"
+assert_eq "github two alternatives -> choose" choose "$(pc_template github "$TGA" origin/main | jq -r .status)"
+assert_eq "choose has null body" null "$(pc_template github "$TGA" origin/main | jq .body)"
+assert_eq "choose has null path" null "$(pc_template github "$TGA" origin/main | jq .path)"
+assert_eq "alternatives sorted" '[".github/PULL_REQUEST_TEMPLATE/a.md",".github/PULL_REQUEST_TEMPLATE/b.md"]' "$(pc_template github "$TGA" origin/main | jq -c .alternatives)"
+assert_eq "github one alternative becomes path" ".github/pull_request_template/only.md" "$(pc_template github "$TGO" origin/main | jq -r .path)"
+assert_eq "github one alternative status ok" ok "$(pc_template github "$TGO" origin/main | jq -r .status)"
+assert_eq "one alternative listed" '[".github/pull_request_template/only.md"]' "$(pc_template github "$TGO" origin/main | jq -c .alternatives)"
+assert_eq "gitlab default" ".gitlab/merge_request_templates/Default.md" "$(pc_template gitlab "$TL" origin/main | jq -r .path)"
+assert_eq "gitlab alternatives exclude default" '[".gitlab/merge_request_templates/Hotfix.md"]' "$(pc_template gitlab "$TL" origin/main | jq -c .alternatives)"
+assert_eq "gitlab lowercase default found" ".gitlab/merge_request_templates/default.md" "$(pc_template gitlab "$TLL" origin/main | jq -r .path)"
+assert_eq "gitlab one alternative becomes path" ".gitlab/merge_request_templates/Hotfix.md" "$(pc_template gitlab "$TLO" origin/main | jq -r .path)"
+assert_eq "gitlab two alternatives -> choose" choose "$(pc_template gitlab "$TLC" origin/main | jq -r .status)"
+assert_eq "gitlab alternatives sorted" '[".gitlab/merge_request_templates/Bug.md",".gitlab/merge_request_templates/Hotfix.md"]' "$(pc_template gitlab "$TLC" origin/main | jq -c .alternatives)"
+assert_eq "missing" missing "$(pc_template github "$TM" origin/main | jq -r .status)"
+assert_eq "missing null body" null "$(pc_template github "$TM" origin/main | jq .body)"
+assert_eq "missing no alternatives" '[]' "$(pc_template gitlab "$TM" origin/main | jq -c .alternatives)"
+assert_eq "missing not worktree_only" false "$(pc_template github "$TM" origin/main | jq .worktree_only)"
+assert_eq "worktree only" true "$(pc_template github "$TW" origin/main | jq .worktree_only)"
+assert_eq "worktree only is missing" missing "$(pc_template github "$TW" origin/main | jq -r .status)"
+assert_eq "template found on base is not worktree_only" false "$(pc_template github "$TG" origin/main | jq .worktree_only)"
+tq=$(pc_template github "$TQ" origin/main)
+assert_eq "kept quick action" '["/label ~x","/assigned_things stay"]' "$(jq -c .quick_actions <<<"$tq")"
+assert_eq "dropped quick action" '["  /assign me","/reviewer @b"]' "$(jq -c .quick_actions_dropped <<<"$tq")"
+assert_not_contains "dropped removed from body" "/assign me" "$(jq -r .body <<<"$tq")"
+assert_not_contains "reviewer removed from body" "/reviewer" "$(jq -r .body <<<"$tq")"
+assert_contains "kept stays in body" "/label ~x" "$(jq -r .body <<<"$tq")"
+assert_contains "similar command stays in body" "/assigned_things stay" "$(jq -r .body <<<"$tq")"
+assert_eq "crs stripped from body" 0 "$(jq -r .body <<<"$tq" | grep -c $'\r')"
+assert_eq "body text exact" $'Title\n/label ~x\n/assigned_things stay\nbody\nx' "$(jq -j .body <<<"$tq"; printf x)"
+TLQ="$TMPHOME/tplq2"; mktpl "$TLQ" ".gitlab/merge_request_templates/Default.md=/assign a\n/reviewer b\n/assign_reviewer @a\n/unassign x\n/unassign_reviewer y\n/request_review z\n/label ~k\n"
+assert_eq "all six dropped commands" 6 "$(pc_template gitlab "$TLQ" origin/main | jq '.quick_actions_dropped|length')"
+assert_eq "gitlab quick action kept" '["/label ~k"]' "$(pc_template gitlab "$TLQ" origin/main | jq -c .quick_actions)"
+
+echo "template api"
+PC_ERRORS="$TMPHOME/tpl-errors.jsonl"; : > "$PC_ERRORS"; export PC_ERRORS
+TD=.gitlab/merge_request_templates
+mkfile() { jq -nc --arg c "$(printf '%b' "$2" | base64)" '{content: $c}' > "$FIX/glab-file-$1.json"; }
+mkfile Default.md "Hi\n/assign me\n/label ~x\n"
+printf '[{"name":"Default.md","type":"blob","path":"%s/Default.md"},{"name":"Hotfix.md","type":"blob","path":"%s/Hotfix.md"},{"name":"sub","type":"tree","path":"%s/sub"}]' "$TD" "$TD" "$TD" > "$FIX/glab-tree.json"
+: > "$ARGV_LOG"
+ta=$(pc_template_api gitlab.example.com group/project main)
+assert_eq "api default status" ok "$(jq -r .status <<<"$ta")"
+assert_eq "api default path" "$TD/Default.md" "$(jq -r .path <<<"$ta")"
+assert_eq "api ref" "api:group/project@main" "$(jq -r .ref <<<"$ta")"
+assert_eq "api worktree_only false" false "$(jq .worktree_only <<<"$ta")"
+assert_eq "api alternatives skip default and dirs" "[\"$TD/Hotfix.md\"]" "$(jq -c .alternatives <<<"$ta")"
+assert_eq "api dropped" '["/assign me"]' "$(jq -c .quick_actions_dropped <<<"$ta")"
+assert_eq "api kept" '["/label ~x"]' "$(jq -c .quick_actions <<<"$ta")"
+assert_eq "api body" $'Hi\n/label ~x\nx' "$(jq -j .body <<<"$ta"; printf x)"
+assert_contains "api default path encoded" "repository/files/.gitlab%2Fmerge_request_templates%2FDefault.md?ref=main" "$(cat "$ARGV_LOG")"
+assert_contains "api tree listing" "repository/tree?path=.gitlab%2Fmerge_request_templates&ref=main&per_page=100" "$(cat "$ARGV_LOG")"
+rm -f "$FIX/glab-file-Default.md.json"
+mkfile Hotfix.md "Fix\n"
+ta=$(pc_template_api gitlab.example.com group/project main)
+assert_eq "api one alternative becomes path" "$TD/Hotfix.md" "$(jq -r .path <<<"$ta")"
+assert_eq "api one alternative ok" ok "$(jq -r .status <<<"$ta")"
+assert_eq "api one alternative body" "Fix" "$(jq -r .body <<<"$ta")"
+printf '[{"name":"Hotfix.md","type":"blob","path":"%s/Hotfix.md"},{"name":"Bug.md","type":"blob","path":"%s/Bug.md"}]' "$TD" "$TD" > "$FIX/glab-tree.json"
+ta=$(pc_template_api gitlab.example.com group/project main)
+assert_eq "api two alternatives -> choose" choose "$(jq -r .status <<<"$ta")"
+assert_eq "api choose null body" null "$(jq .body <<<"$ta")"
+assert_eq "api alternatives sorted" "[\"$TD/Bug.md\",\"$TD/Hotfix.md\"]" "$(jq -c .alternatives <<<"$ta")"
+rm -f "$FIX/glab-tree.json" "$FIX/glab-file-Hotfix.md.json"
+: > "$PC_ERRORS"
+ta=$(pc_template_api gitlab.example.com group/project main)
+assert_eq "api missing" missing "$(jq -r .status <<<"$ta")"
+assert_eq "api missing alternatives" '[]' "$(jq -c .alternatives <<<"$ta")"
+assert_eq "api 404s leave no error row" 0 "$(wc -l < "$PC_ERRORS" | tr -d ' ')"
+touch "$FIX/fail-file"
+rc=0; out=$(pc_template_api gitlab.example.com group/project main) || rc=$?
+assert_eq "api non-404 file failure returns 2" 2 "$rc"; assert_eq "api failure prints nothing" "" "$out"
+assert_contains "api failure recorded" "HTTP 500" "$(cat "$PC_ERRORS")"
+rm -f "$FIX/fail-file"
+touch "$FIX/fail-tree"
+rc=0; out=$(pc_template_api gitlab.example.com group/project main) || rc=$?
+assert_eq "api tree failure returns 2" 2 "$rc"
+rm -f "$FIX/fail-tree"
+unset PC_ERRORS
+
 rm -rf "${PC_SCRATCH:-}"
 unset PR_CONTEXT_LIB
 

@@ -19,6 +19,12 @@ if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == user ]]; then
     cat "$FIX/glab-user.json"
     exit 0
 fi
+if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/*/repository/tree\?* ]]; then
+    [[ -f "$FIX/fail-tree" ]] && { echo "HTTP 500 Internal Server Error" >&2; exit 1; }
+    if [[ -f "$FIX/glab-tree.json" ]]; then cat "$FIX/glab-tree.json"; exit 0; fi
+    echo "404 Not Found" >&2
+    exit 1
+fi
 if [[ "$cli" == glab && "$1" == api && "$2" == -R && "$4" == projects/*/repository/files/* ]]; then
     fpath=${4#*/files/}; fpath=${fpath%%\?*}; fpath=${fpath//%2F//}
     [[ -f "$FIX/fail-file" ]] && { echo "HTTP 500 Internal Server Error" >&2; exit 1; }

@@ -632,6 +632,111 @@ pc_history() {
         | {sampled: $n, state: "merged", threshold: $t, candidates: $c}' <<<"$raw"
 }
 
+# pc_template_emit <status> <path> <ref> <worktree_only> <alternatives json>; template text on stdin -> template JSON
+# An empty <path> means no template: body is null. Quick-action lines are split by command.
+pc_template_emit() {
+    jq -Rsc --arg status "$1" --arg path "$2" --arg ref "$3" --argjson wt "$4" --argjson alts "$5" '
+        def dropped: ["/assign", "/unassign", "/reviewer", "/assign_reviewer", "/unassign_reviewer", "/request_review"];
+        def qa: test("^\\s*/");
+        def cmd: [scan("\\S+")][0];
+        def isdropped: . as $l | ($l | cmd) as $c | dropped | index($c) != null;
+        (gsub("\r"; "") | split("\n")) as $lines
+        | {status: $status,
+           path: (if $path == "" then null else $path end),
+           ref: $ref,
+           worktree_only: $wt,
+           alternatives: $alts,
+           quick_actions: (if $path == "" then [] else [$lines[] | select(qa and (isdropped | not))] end),
+           quick_actions_dropped: (if $path == "" then [] else [$lines[] | select(qa and isdropped)] end),
+           body: (if $path == "" then null
+                  else [$lines[] | select((qa | not) or (isdropped | not))] | join("\n") end)}'
+}
+
+# pc_template_choose <default path or empty> <alternatives json> -> "status<TAB>path"
+pc_template_choose() {
+    local def="$1" alts="$2" n
+    n=$(jq length <<<"$alts")
+    if [[ -n "$def" ]]; then printf 'ok\t%s\n' "$def"
+    elif (( n == 1 )); then printf 'ok\t%s\n' "$(jq -r '.[0]' <<<"$alts")"
+    elif (( n >= 2 )); then printf 'choose\t\n'
+    else printf 'missing\t\n'; fi
+}
+
+# pc_template <forge> <root> <base_ref> -> template JSON read from base_ref; worktree_only when only the working tree has one
+pc_template() {
+    local forge="$1" root="$2" ref="$3" listing info def alts choice status path wt=false body="" f
+    listing=$(git -C "$root" ls-tree -r --name-only "$ref" 2>/dev/null) || listing=""
+    info=$(jq -nRc --arg forge "$forge" '
+        [inputs] as $paths
+        | (if $forge == "github"
+           then [".github/pull_request_template.md", "pull_request_template.md", "docs/pull_request_template.md"]
+           else [".gitlab/merge_request_templates/default.md"] end) as $locs
+        | (if $forge == "github" then "^\\.github/pull_request_template/[^/]+\\.md$"
+           else "^\\.gitlab/merge_request_templates/[^/]+\\.md$" end) as $dir
+        | ([$locs[] as $l | ($paths | map(select(ascii_downcase == $l)) | sort | .[0]) | select(. != null)] | .[0]) as $def
+        | {default: $def,
+           alternatives: ($paths | map(select((ascii_downcase | test($dir)) and . != $def)) | sort)}' <<<"$listing")
+    def=$(jq -r '.default // empty' <<<"$info")
+    alts=$(jq -c .alternatives <<<"$info")
+    choice=$(pc_template_choose "$def" "$alts")
+    status=${choice%%$'\t'*}; path=${choice#*$'\t'}
+    if [[ -n "$path" ]]; then
+        body=$(git -C "$root" show "$ref:$path" 2>/dev/null; printf x)
+        body=${body%x}
+    elif [[ "$status" == missing ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && wt=true
+        done < <(
+            if [[ "$forge" == github ]]; then
+                find "$root/.github" "$root" "$root/docs" -maxdepth 1 -type f -iname pull_request_template.md 2>/dev/null
+                find "$root/.github" -maxdepth 2 -ipath '*/pull_request_template/*.md' -type f 2>/dev/null
+            else
+                find "$root/.gitlab/merge_request_templates" -maxdepth 1 -type f -iname '*.md' 2>/dev/null
+            fi)
+    fi
+    printf '%s' "$body" | pc_template_emit "$status" "$path" "$ref" "$wt" "$alts"
+}
+
+# pc_template_api_file <host> <project> <base> <path> -> sets PC_TPL_BODY; 44 when absent, 2 on any other failure
+pc_template_api_file() {
+    local host="$1" project="$2" base="$3" fp="$4" raw rc=0 enc
+    PC_TPL_BODY=""
+    enc=$(jq -rn --arg p "$fp" '$p | @uri')
+    raw=$(PC_CLI_TOLERATE_404=1 pc_cli template glab api -R "$host/$project" \
+        "projects/${project//\//%2F}/repository/files/$enc?ref=$base") || rc=$?
+    if (( rc == 44 )); then return 44; fi
+    if (( rc != 0 )); then return 2; fi
+    PC_TPL_BODY=$(jq -r '.content // empty' <<<"$raw" | base64 --decode 2>/dev/null; printf x)
+    PC_TPL_BODY=${PC_TPL_BODY%x}
+}
+
+# pc_template_api <host> <project> <base> -> template JSON for the GitLab locations via the files API; returns 2 on failure
+pc_template_api() {
+    local host="$1" project="$2" base="$3" dir=.gitlab/merge_request_templates
+    local def="" alts="[]" tree rc name choice status path body=""
+    for name in Default.md default.md; do
+        rc=0; pc_template_api_file "$host" "$project" "$base" "$dir/$name" || rc=$?
+        if (( rc == 0 )); then def="$dir/$name"; body="$PC_TPL_BODY"; break; fi
+        if (( rc != 44 )); then return 2; fi
+    done
+    rc=0
+    tree=$(PC_CLI_TOLERATE_404=1 pc_cli template glab api -R "$host/$project" \
+        "projects/${project//\//%2F}/repository/tree?path=${dir//\//%2F}&ref=$base&per_page=100") || rc=$?
+    if (( rc == 0 )); then
+        alts=$(jq -c '[.[] | select(.type == "blob" and (.name | test("\\.md$")) and ((.name | ascii_downcase) != "default.md")) | .path] | sort' <<<"$tree")
+    elif (( rc != 44 )); then
+        return 2
+    fi
+    choice=$(pc_template_choose "$def" "$alts")
+    status=${choice%%$'\t'*}; path=${choice#*$'\t'}
+    if [[ -n "$path" && -z "$def" ]]; then
+        rc=0; pc_template_api_file "$host" "$project" "$base" "$path" || rc=$?
+        if (( rc != 0 )); then return 2; fi
+        body="$PC_TPL_BODY"
+    fi
+    printf '%s' "$body" | pc_template_emit "$status" "$path" "api:$project@$base" false "$alts"
+}
+
 if [[ -z "${PR_CONTEXT_LIB:-}" ]]; then
     trap 'rm -f "${PC_ERRORS:-}"; rm -rf "${PC_SCRATCH:-}"' EXIT
     pc_main "$@"
