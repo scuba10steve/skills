@@ -274,7 +274,8 @@ pc_base_branch() {
 }
 
 # pc_target_url <forge> <host> <project-path> <origin-url> -> clone URL of the target project; non-zero on failure
-# An ssh origin prefers the target's ssh URL, so the fetch uses the same credentials as origin.
+# On GitLab an ssh origin prefers the target's ssh URL, so the fetch uses the same credentials as origin;
+# the GitHub branch always uses the https clone URL (the skill never passes --target on GitHub).
 pc_target_url() {
     local forge="$1" host="$2" target="$3" origin="${4:-}" enc raw ssh=false
     case "$origin" in
@@ -862,8 +863,9 @@ pc_template_api() {
     printf '%s' "$body" | pc_template_emit "$status" "$path" "api:$project@$base" false "$alts"
 }
 
-# pc_resolve_context <forge> <host> <path> <target> <root> <base> <base_ref> <me> <workdir> -> JSON of codeowners,
-# reviewers, reviewers_source, history, unresolved and template. <workdir>/files holds the changed paths.
+# pc_resolve_context <forge> <host> <path> <target> <root> <base> <base_ref> <me> <workdir> <diff_ok> -> JSON of
+# codeowners, reviewers, reviewers_source, history, unresolved and template. <workdir>/files holds the changed
+# paths; <diff_ok> is 0 when the diff was unavailable, which blocks matching, expansion and history.
 # Every lookup names the target project when one is given.
 pc_resolve_context() {
     local forge="$1" host="$2" path="$3" target="$4" root="$5" base="$6" base_ref="$7" me="$8" w="$9" diff_ok="${10}"
