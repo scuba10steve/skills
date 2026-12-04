@@ -66,12 +66,12 @@ Pass `--base` only when the user named a base branch, and `--target` only when s
 Assignee:   alice
 Reviewers:  bob (CODEOWNERS: Maint, src/), carol (CODEOWNERS: Maint, src/)
 Template:   .gitlab/merge_request_templates/Default.md (quick actions: /label ~needs-review)
-Unresolved: security@example.com (email owners cannot be requested)
-Errors:     history: glab api ... — HTTP 500
+Unresolved: security@example.com (email owners cannot be requested as reviewers)
+Errors:     codeowners: cannot read CODEOWNERS at origin/main
 ```
 
 - Assignee is `me.login`; `me: null` means no assignee. Reviewer sources come from `reviewers[].sources[]` (`codeowners` rows carry `section` and `pattern`, `history` rows carry `count`). Template shows `template.path` and the kept `template.quick_actions`. Unresolved lists each `unresolved[]` token with its `reason`. Errors lists each `errors[]` row as `step: text`. Omit a line that has nothing to show.
-- After the block, one line per `ineligible` row: `dropped: <login> — not a member of <project>`, and one per `unknown` row: `unchecked: <login> — <error text>`.
+- After the block, one line per `ineligible` row: `dropped: <login> — not a member of <project>`, and one per `unknown` row: `unchecked: <login> — <error text>`, where `<error text>` is the matching `errors[]` text, or `eligibility unknown` if none.
 - Only `eligible` user rows and `team` rows go on the create command. `ineligible` and `unknown` rows never do.
 - If an error's text contains `x509: OSStatus -26276`, the script ran sandboxed. Say so and re-run that one command with the harness's bypass. Do not guess at the cause.
 
@@ -166,7 +166,7 @@ Output the PR/MR URL so the user can review it in their browser. Then read the a
 bash <skill-dir>/scripts/pr-context.sh --verify <number> --expect-assignee <me.login> --expect-reviewers <a,b,...> [--target <parent path>]
 ```
 
-Pass `--expect-reviewers ""` when no reviewer was requested, and omit `--expect-assignee` when no assignee was set. Exit 0 is ok, 3 is something expected missing, 2 is the PR/MR could not be read (the document is still emitted, with `errors`).
+Pass `--expect-reviewers ""` when no reviewer was requested, and omit `--expect-assignee` when no assignee was set. Exit 0 is ok, 3 is something expected missing, 2 is the PR/MR could not be read (the document is still emitted, with `errors`). On exit 2, report that the read failed and nothing was checked, with the `errors` text; do not claim values are missing.
 
 - Report any `missing` value first (`missing.assignee`, `missing.reviewers`): say what did not land and leave the fix to the user.
 - Then report any `unexpected` value (`unexpected.assignees`, `unexpected.reviewers`) as information only; it never counts as a failure.
