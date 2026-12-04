@@ -528,6 +528,12 @@ rm -f "$FIX/glab-project.json" "$FIX/gh-pr-view.json" "$FIX/glab-mr-view.json"
 
 echo "codeowners parse"
 PR_CONTEXT_LIB=1 source "$SCRIPT"
+# co_git <root> <forge> <base_ref>, co_api <host> <project> <base>: pc_codeowners_find on a git or api source
+co_git() { pc_src_init git "$1" "$3" "" "" ""; pc_codeowners_find "$2"; }
+co_api() { pc_src_init api "" "" "$1" "$2" "$3"; pc_codeowners_find gitlab; }
+# tpl_git <forge> <root> <base_ref>, tpl_api <host> <project> <base>: pc_template_find on a git or api source
+tpl_git() { pc_src_init git "$2" "$3" "" "" ""; pc_template_find "$1"; }
+tpl_api() { pc_src_init api "" "" "$1" "$2" "$3"; pc_template_find gitlab; }
 mkco() {
     local dir="$1"; shift
     local f
@@ -543,34 +549,34 @@ RD="$TMPHOME/codocs"; mkco "$RD" docs/CODEOWNERS .gitlab/CODEOWNERS
 RW="$TMPHOME/cowt"; mkco "$RW"
 mkdir -p "$RW/docs"; echo '* @a' > "$RW/docs/CODEOWNERS"
 RN="$TMPHOME/conone"; mkco "$RN"
-assert_eq "github order .github first" ".github/CODEOWNERS" "$(pc_codeowners_locate "$R3" github origin/main)"
-assert_eq "gitlab order root first" "CODEOWNERS" "$(pc_codeowners_locate "$R3" gitlab origin/main)"
-assert_eq "gitlab order docs before .gitlab" "docs/CODEOWNERS" "$(pc_codeowners_locate "$RD" gitlab origin/main)"
-assert_eq "github skips absent .github" "docs/CODEOWNERS" "$(pc_codeowners_locate "$RD" github origin/main)"
-rc=0; err=$(pc_codeowners_locate "$RW" github origin/main 2>&1 >/dev/null) || rc=$?
+assert_eq "github order .github first" ".github/CODEOWNERS" "$(co_git "$R3" github origin/main)"
+assert_eq "gitlab order root first" "CODEOWNERS" "$(co_git "$R3" gitlab origin/main)"
+assert_eq "gitlab order docs before .gitlab" "docs/CODEOWNERS" "$(co_git "$RD" gitlab origin/main)"
+assert_eq "github skips absent .github" "docs/CODEOWNERS" "$(co_git "$RD" github origin/main)"
+rc=0; err=$(co_git "$RW" github origin/main 2>&1 >/dev/null) || rc=$?
 assert_eq "worktree only -> missing" 1 "$rc"; assert_contains "worktree only flagged" worktree_only "$err"
-rc=0; out=$(pc_codeowners_locate "$RN" github origin/main 2>/dev/null) || rc=$?
+rc=0; out=$(co_git "$RN" github origin/main 2>/dev/null) || rc=$?
 assert_eq "none -> exit 1" 1 "$rc"; assert_eq "none -> empty output" "" "$out"
-rc=0; err=$(pc_codeowners_locate "$RN" github origin/main 2>&1 >/dev/null) || rc=$?
+rc=0; err=$(co_git "$RN" github origin/main 2>&1 >/dev/null) || rc=$?
 assert_eq "none, nothing in worktree: no flag" "" "$err"
 PC_ERRORS="$TMPHOME/co-errors.jsonl"; : > "$PC_ERRORS"; export PC_ERRORS
 cp "$SCRIPT_DIR/fixtures/pr-context/glab-file.json" "$FIX/glab-file-CODEOWNERS.json"
 : > "$ARGV_LOG"
-assert_eq "api locate" "CODEOWNERS" "$(pc_codeowners_locate_api gitlab.example.com group/project main)"
+assert_eq "api locate" "CODEOWNERS" "$(co_api gitlab.example.com group/project main)"
 assert_contains "api path url-encoded" "projects/group%2Fproject/repository/files/CODEOWNERS?ref=main" "$(cat "$ARGV_LOG")"
 rm -f "$FIX/glab-file-CODEOWNERS.json"
 : > "$ARGV_LOG"
 : > "$PC_ERRORS"
-rc=0; out=$(pc_codeowners_locate_api gitlab.example.com group/project main) || rc=$?
+rc=0; out=$(co_api gitlab.example.com group/project main) || rc=$?
 assert_eq "api all 404 -> exit 1" 1 "$rc"; assert_eq "api all 404 -> empty" "" "$out"
 assert_eq "api 404 is not an error row" 0 "$(wc -l < "$PC_ERRORS" | tr -d ' ')"
 assert_contains "api tried .gitlab location" ".gitlab%2FCODEOWNERS" "$(cat "$ARGV_LOG")"
 cp "$SCRIPT_DIR/fixtures/pr-context/glab-file.json" "$FIX/glab-file-docs_CODEOWNERS.json"
 : > "$PC_ERRORS"
-assert_eq "api root 404 then docs found" "docs/CODEOWNERS" "$(pc_codeowners_locate_api gitlab.example.com group/project main)"
+assert_eq "api root 404 then docs found" "docs/CODEOWNERS" "$(co_api gitlab.example.com group/project main)"
 assert_eq "api root 404 leaves no error row" 0 "$(wc -l < "$PC_ERRORS" | tr -d ' ')"
 touch "$FIX/fail-file"
-rc=0; out=$(pc_codeowners_locate_api gitlab.example.com group/project main) || rc=$?
+rc=0; out=$(co_api gitlab.example.com group/project main) || rc=$?
 assert_eq "api non-404 failure is not 'missing'" 2 "$rc"; assert_eq "api non-404 failure has no path" "" "$out"
 assert_contains "api non-404 failure recorded" "HTTP 500" "$(cat "$PC_ERRORS")"
 rm -f "$FIX/fail-file" "$FIX/glab-file-docs_CODEOWNERS.json"
@@ -850,35 +856,35 @@ TLL="$TMPHOME/tplll"; mktpl "$TLL" .gitlab/merge_request_templates/default.md
 TM="$TMPHOME/tplm"; mktpl "$TM"
 TW="$TMPHOME/tplw"; mktpl "$TW"; mkdir -p "$TW/.github"; echo x > "$TW/.github/pull_request_template.md"
 TQ="$TMPHOME/tplq"; mktpl "$TQ" ".github/pull_request_template.md=Title\r\n/label ~x\r\n  /assign me\n/reviewer @b\n/assigned_things stay\nbody\n"
-assert_eq "github .github first (case-insensitive)" ".github/PULL_REQUEST_TEMPLATE.md" "$(pc_template github "$TG" origin/main | jq -r .path)"
-assert_eq "github root before docs" "pull_request_template.md" "$(pc_template github "$TG2" origin/main | jq -r .path)"
-assert_eq "github docs last" "docs/pull_request_template.md" "$(pc_template github "$TG3" origin/main | jq -r .path)"
-assert_eq "github default status ok" ok "$(pc_template github "$TG" origin/main | jq -r .status)"
-assert_eq "github default body" "tpl .github/PULL_REQUEST_TEMPLATE.md" "$(pc_template github "$TG" origin/main | jq -r .body)"
-assert_eq "ref echoes base_ref" origin/main "$(pc_template github "$TG" origin/main | jq -r .ref)"
-assert_eq "github two alternatives -> choose" choose "$(pc_template github "$TGA" origin/main | jq -r .status)"
-assert_eq "choose has null body" null "$(pc_template github "$TGA" origin/main | jq .body)"
-assert_eq "choose has null path" null "$(pc_template github "$TGA" origin/main | jq .path)"
-assert_eq "alternatives sorted" '[".github/PULL_REQUEST_TEMPLATE/a.md",".github/PULL_REQUEST_TEMPLATE/b.md"]' "$(pc_template github "$TGA" origin/main | jq -c .alternatives)"
-assert_eq "non-ASCII alternative -> choose" choose "$(pc_template github "$TGU" origin/main | jq -r .status)"
-assert_eq "non-ASCII alternative listed unquoted" ".github/PULL_REQUEST_TEMPLATE/é.md" "$(pc_template github "$TGU" origin/main | jq -r '.alternatives[1]')"
-assert_eq "github one alternative becomes path" ".github/pull_request_template/only.md" "$(pc_template github "$TGO" origin/main | jq -r .path)"
-assert_eq "github one alternative status ok" ok "$(pc_template github "$TGO" origin/main | jq -r .status)"
-assert_eq "one alternative listed" '[".github/pull_request_template/only.md"]' "$(pc_template github "$TGO" origin/main | jq -c .alternatives)"
-assert_eq "gitlab default" ".gitlab/merge_request_templates/Default.md" "$(pc_template gitlab "$TL" origin/main | jq -r .path)"
-assert_eq "gitlab alternatives exclude default" '[".gitlab/merge_request_templates/Hotfix.md"]' "$(pc_template gitlab "$TL" origin/main | jq -c .alternatives)"
-assert_eq "gitlab lowercase default found" ".gitlab/merge_request_templates/default.md" "$(pc_template gitlab "$TLL" origin/main | jq -r .path)"
-assert_eq "gitlab one alternative becomes path" ".gitlab/merge_request_templates/Hotfix.md" "$(pc_template gitlab "$TLO" origin/main | jq -r .path)"
-assert_eq "gitlab two alternatives -> choose" choose "$(pc_template gitlab "$TLC" origin/main | jq -r .status)"
-assert_eq "gitlab alternatives sorted" '[".gitlab/merge_request_templates/Bug.md",".gitlab/merge_request_templates/Hotfix.md"]' "$(pc_template gitlab "$TLC" origin/main | jq -c .alternatives)"
-assert_eq "missing" missing "$(pc_template github "$TM" origin/main | jq -r .status)"
-assert_eq "missing null body" null "$(pc_template github "$TM" origin/main | jq .body)"
-assert_eq "missing no alternatives" '[]' "$(pc_template gitlab "$TM" origin/main | jq -c .alternatives)"
-assert_eq "missing not worktree_only" false "$(pc_template github "$TM" origin/main | jq .worktree_only)"
-assert_eq "worktree only" true "$(pc_template github "$TW" origin/main | jq .worktree_only)"
-assert_eq "worktree only is missing" missing "$(pc_template github "$TW" origin/main | jq -r .status)"
-assert_eq "template found on base is not worktree_only" false "$(pc_template github "$TG" origin/main | jq .worktree_only)"
-tq=$(pc_template github "$TQ" origin/main)
+assert_eq "github .github first (case-insensitive)" ".github/PULL_REQUEST_TEMPLATE.md" "$(tpl_git github "$TG" origin/main | jq -r .path)"
+assert_eq "github root before docs" "pull_request_template.md" "$(tpl_git github "$TG2" origin/main | jq -r .path)"
+assert_eq "github docs last" "docs/pull_request_template.md" "$(tpl_git github "$TG3" origin/main | jq -r .path)"
+assert_eq "github default status ok" ok "$(tpl_git github "$TG" origin/main | jq -r .status)"
+assert_eq "github default body" "tpl .github/PULL_REQUEST_TEMPLATE.md" "$(tpl_git github "$TG" origin/main | jq -r .body)"
+assert_eq "ref echoes base_ref" origin/main "$(tpl_git github "$TG" origin/main | jq -r .ref)"
+assert_eq "github two alternatives -> choose" choose "$(tpl_git github "$TGA" origin/main | jq -r .status)"
+assert_eq "choose has null body" null "$(tpl_git github "$TGA" origin/main | jq .body)"
+assert_eq "choose has null path" null "$(tpl_git github "$TGA" origin/main | jq .path)"
+assert_eq "alternatives sorted" '[".github/PULL_REQUEST_TEMPLATE/a.md",".github/PULL_REQUEST_TEMPLATE/b.md"]' "$(tpl_git github "$TGA" origin/main | jq -c .alternatives)"
+assert_eq "non-ASCII alternative -> choose" choose "$(tpl_git github "$TGU" origin/main | jq -r .status)"
+assert_eq "non-ASCII alternative listed unquoted" ".github/PULL_REQUEST_TEMPLATE/é.md" "$(tpl_git github "$TGU" origin/main | jq -r '.alternatives[1]')"
+assert_eq "github one alternative becomes path" ".github/pull_request_template/only.md" "$(tpl_git github "$TGO" origin/main | jq -r .path)"
+assert_eq "github one alternative status ok" ok "$(tpl_git github "$TGO" origin/main | jq -r .status)"
+assert_eq "one alternative listed" '[".github/pull_request_template/only.md"]' "$(tpl_git github "$TGO" origin/main | jq -c .alternatives)"
+assert_eq "gitlab default" ".gitlab/merge_request_templates/Default.md" "$(tpl_git gitlab "$TL" origin/main | jq -r .path)"
+assert_eq "gitlab alternatives exclude default" '[".gitlab/merge_request_templates/Hotfix.md"]' "$(tpl_git gitlab "$TL" origin/main | jq -c .alternatives)"
+assert_eq "gitlab lowercase default found" ".gitlab/merge_request_templates/default.md" "$(tpl_git gitlab "$TLL" origin/main | jq -r .path)"
+assert_eq "gitlab one alternative becomes path" ".gitlab/merge_request_templates/Hotfix.md" "$(tpl_git gitlab "$TLO" origin/main | jq -r .path)"
+assert_eq "gitlab two alternatives -> choose" choose "$(tpl_git gitlab "$TLC" origin/main | jq -r .status)"
+assert_eq "gitlab alternatives sorted" '[".gitlab/merge_request_templates/Bug.md",".gitlab/merge_request_templates/Hotfix.md"]' "$(tpl_git gitlab "$TLC" origin/main | jq -c .alternatives)"
+assert_eq "missing" missing "$(tpl_git github "$TM" origin/main | jq -r .status)"
+assert_eq "missing null body" null "$(tpl_git github "$TM" origin/main | jq .body)"
+assert_eq "missing no alternatives" '[]' "$(tpl_git gitlab "$TM" origin/main | jq -c .alternatives)"
+assert_eq "missing not worktree_only" false "$(tpl_git github "$TM" origin/main | jq .worktree_only)"
+assert_eq "worktree only" true "$(tpl_git github "$TW" origin/main | jq .worktree_only)"
+assert_eq "worktree only is missing" missing "$(tpl_git github "$TW" origin/main | jq -r .status)"
+assert_eq "template found on base is not worktree_only" false "$(tpl_git github "$TG" origin/main | jq .worktree_only)"
+tq=$(tpl_git github "$TQ" origin/main)
 assert_eq "kept quick action" '["/label ~x","/assigned_things stay"]' "$(jq -c .quick_actions <<<"$tq")"
 assert_eq "dropped quick action" '["  /assign me","/reviewer @b"]' "$(jq -c .quick_actions_dropped <<<"$tq")"
 assert_not_contains "dropped removed from body" "/assign me" "$(jq -r .body <<<"$tq")"
@@ -888,8 +894,8 @@ assert_contains "similar command stays in body" "/assigned_things stay" "$(jq -r
 assert_eq "crs stripped from body" 0 "$(jq -r .body <<<"$tq" | grep -c $'\r')"
 assert_eq "body text exact" $'Title\n/label ~x\n/assigned_things stay\nbody\nx' "$(jq -j .body <<<"$tq"; printf x)"
 TLQ="$TMPHOME/tplq2"; mktpl "$TLQ" ".gitlab/merge_request_templates/Default.md=/assign a\n/reviewer b\n/assign_reviewer @a\n/unassign x\n/unassign_reviewer y\n/request_review z\n/reassign q\n/reassign_reviewer r\n/label ~k\n"
-assert_eq "all eight dropped commands" 8 "$(pc_template gitlab "$TLQ" origin/main | jq '.quick_actions_dropped|length')"
-assert_eq "gitlab quick action kept" '["/label ~k"]' "$(pc_template gitlab "$TLQ" origin/main | jq -c .quick_actions)"
+assert_eq "all eight dropped commands" 8 "$(tpl_git gitlab "$TLQ" origin/main | jq '.quick_actions_dropped|length')"
+assert_eq "gitlab quick action kept" '["/label ~k"]' "$(tpl_git gitlab "$TLQ" origin/main | jq -c .quick_actions)"
 
 echo "template api"
 PC_ERRORS="$TMPHOME/tpl-errors.jsonl"; : > "$PC_ERRORS"; export PC_ERRORS
@@ -898,7 +904,7 @@ mkfile() { jq -nc --arg c "$(printf '%b' "$2" | base64)" '{content: $c}' > "$FIX
 mkfile Default.md "Hi\n/assign me\n/label ~x\n"
 printf '[{"name":"Default.md","type":"blob","path":"%s/Default.md"},{"name":"Hotfix.md","type":"blob","path":"%s/Hotfix.md"},{"name":"sub","type":"tree","path":"%s/sub"}]' "$TD" "$TD" "$TD" > "$FIX/glab-tree.json"
 : > "$ARGV_LOG"
-ta=$(pc_template_api gitlab.example.com group/project main)
+ta=$(tpl_api gitlab.example.com group/project main)
 assert_eq "api default status" ok "$(jq -r .status <<<"$ta")"
 assert_eq "api default path" "$TD/Default.md" "$(jq -r .path <<<"$ta")"
 assert_eq "api ref" "api:group/project@main" "$(jq -r .ref <<<"$ta")"
@@ -912,34 +918,34 @@ assert_contains "api tree listing" "repository/tree?path=.gitlab%2Fmerge_request
 rm -f "$FIX/glab-file-Default.md.json"
 mkfile Hotfix.md "Fix\n"
 printf '[{"name":"Hotfix.md","type":"blob","path":"%s/Hotfix.md"}]' "$TD" > "$FIX/glab-tree.json"
-ta=$(pc_template_api gitlab.example.com group/project main)
+ta=$(tpl_api gitlab.example.com group/project main)
 assert_eq "api one alternative becomes path" "$TD/Hotfix.md" "$(jq -r .path <<<"$ta")"
 assert_eq "api one alternative ok" ok "$(jq -r .status <<<"$ta")"
 assert_eq "api one alternative body" "Fix" "$(jq -r .body <<<"$ta")"
 printf '[{"name":"Hotfix.md","type":"blob","path":"%s/Hotfix.md"},{"name":"Bug.md","type":"blob","path":"%s/Bug.md"}]' "$TD" "$TD" > "$FIX/glab-tree.json"
-ta=$(pc_template_api gitlab.example.com group/project main)
+ta=$(tpl_api gitlab.example.com group/project main)
 assert_eq "api two alternatives -> choose" choose "$(jq -r .status <<<"$ta")"
 assert_eq "api choose null body" null "$(jq .body <<<"$ta")"
 assert_eq "api alternatives sorted" "[\"$TD/Bug.md\",\"$TD/Hotfix.md\"]" "$(jq -c .alternatives <<<"$ta")"
 rm -f "$FIX/glab-tree.json" "$FIX/glab-file-Hotfix.md.json"
 : > "$PC_ERRORS"
-ta=$(pc_template_api gitlab.example.com group/project main)
+ta=$(tpl_api gitlab.example.com group/project main)
 assert_eq "api missing" missing "$(jq -r .status <<<"$ta")"
 assert_eq "api missing alternatives" '[]' "$(jq -c .alternatives <<<"$ta")"
 assert_eq "api 404s leave no error row" 0 "$(wc -l < "$PC_ERRORS" | tr -d ' ')"
 printf '[{"name":"Default.md","type":"blob","path":"%s/Default.md"}]' "$TD" > "$FIX/glab-tree.json"
 touch "$FIX/fail-file"
-rc=0; out=$(pc_template_api gitlab.example.com group/project main) || rc=$?
+rc=0; out=$(tpl_api gitlab.example.com group/project main) || rc=$?
 assert_eq "api non-404 file failure returns 2" 2 "$rc"; assert_eq "api failure prints nothing" "" "$out"
 assert_contains "api failure recorded" "HTTP 500" "$(cat "$PC_ERRORS")"
 rm -f "$FIX/fail-file"
 touch "$FIX/fail-tree"
-rc=0; out=$(pc_template_api gitlab.example.com group/project main) || rc=$?
+rc=0; out=$(tpl_api gitlab.example.com group/project main) || rc=$?
 assert_eq "api tree failure returns 2" 2 "$rc"
 rm -f "$FIX/fail-tree"
 printf '[{"name":"DEFAULT.md","type":"blob","path":"%s/DEFAULT.md"},{"name":"Hotfix.md","type":"blob","path":"%s/Hotfix.md"}]' "$TD" "$TD" > "$FIX/glab-tree.json"
 mkfile DEFAULT.md "Upper\n"
-ta=$(pc_template_api gitlab.example.com group/project main)
+ta=$(tpl_api gitlab.example.com group/project main)
 assert_eq "api uppercase DEFAULT.md is the default" "$TD/DEFAULT.md" "$(jq -r .path <<<"$ta")"
 assert_eq "api uppercase default status" ok "$(jq -r .status <<<"$ta")"
 assert_eq "api uppercase default is not an alternative" "[\"$TD/Hotfix.md\"]" "$(jq -c .alternatives <<<"$ta")"

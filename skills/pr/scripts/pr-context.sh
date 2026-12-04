@@ -347,6 +347,70 @@ pc_me() {
     esac
 }
 
+# Source layer: where base-ref files come from for the run. git reads <base_ref> in the local repository
+# (origin/<base>, or FETCH_HEAD for a fetched --target); api reads <project>@<base> through the GitLab API.
+
+# pc_src_init <git|api> <root> <base_ref> <host> <project> <base>
+# The part of <base_ref> before ':' is the ref git reads. The working tree is compared only against the
+# repository's own base, never against a fetched target.
+pc_src_init() {
+    PC_SRC_MODE="$1"; PC_SRC_ROOT="$2"; PC_SRC_BASE_REF="$3"
+    PC_SRC_HOST="$4"; PC_SRC_PROJECT="$5"; PC_SRC_BASE="$6"
+    PC_SRC_READ_REF="${3%%:*}"
+    PC_SRC_LOCAL=0
+    if [[ "$1" == git && -n "$PC_SRC_READ_REF" && "$PC_SRC_READ_REF" != FETCH_HEAD ]]; then PC_SRC_LOCAL=1; fi
+}
+
+# pc_src_ref -> the ref string reported for files read from the source
+pc_src_ref() {
+    if [[ "$PC_SRC_MODE" == api ]]; then printf 'api:%s@%s' "$PC_SRC_PROJECT" "$PC_SRC_BASE"
+    else printf '%s' "$PC_SRC_BASE_REF"; fi
+}
+
+# pc_src_list <dir> [step] -> paths on the base ref, one per line; 44 when the ref or <dir> is absent, 2 on other failure
+# git lists the whole tree; api lists the direct blobs of <dir>, one page of 100.
+pc_src_list() {
+    local dir="$1" step="${2:-template}" raw rc=0
+    case "$PC_SRC_MODE" in
+        git) git -C "$PC_SRC_ROOT" -c core.quotepath=false ls-tree -r --name-only "$PC_SRC_READ_REF" 2>/dev/null || return 44 ;;
+        api)
+            raw=$(PC_CLI_TOLERATE_404=1 pc_cli "$step" glab api -R "$PC_SRC_HOST/$PC_SRC_PROJECT" \
+                "projects/${PC_SRC_PROJECT//\//%2F}/repository/tree?path=${dir//\//%2F}&ref=$PC_SRC_BASE&per_page=100") || rc=$?
+            if (( rc == 44 )); then return 44; fi
+            if (( rc != 0 )); then return 2; fi
+            jq -r '.[] | select(.type == "blob") | .path' <<<"$raw" || return 2 ;;
+    esac
+}
+
+# pc_src_read <path> [step] -> the file's text; 44 when absent on the base ref, 2 on any other failure (error row under <step>)
+pc_src_read() {
+    local fp="$1" step="${2:-template}" raw rc=0 enc
+    case "$PC_SRC_MODE" in
+        git)
+            git -C "$PC_SRC_ROOT" cat-file -e "$PC_SRC_READ_REF:$fp" 2>/dev/null || return 44
+            git -C "$PC_SRC_ROOT" show "$PC_SRC_READ_REF:$fp" 2>/dev/null \
+                || { pc_note "$step" "cannot read $fp at $PC_SRC_READ_REF"; return 2; } ;;
+        api)
+            enc=$(jq -rn --arg p "$fp" '$p | @uri')
+            raw=$(PC_CLI_TOLERATE_404=1 pc_cli "$step" glab api -R "$PC_SRC_HOST/$PC_SRC_PROJECT" \
+                "projects/${PC_SRC_PROJECT//\//%2F}/repository/files/$enc?ref=$PC_SRC_BASE") || rc=$?
+            if (( rc == 44 )); then return 44; fi
+            if (( rc != 0 )); then return 2; fi
+            jq -r '.content // empty' <<<"$raw" | base64 --decode 2>/dev/null || true
+            return 0 ;;
+    esac
+}
+
+# pc_src_worktree_only <path>... -> true when one of the paths is in the working tree; callers pass only paths absent on the local base ref
+pc_src_worktree_only() {
+    local p found=1
+    (( PC_SRC_LOCAL )) || return 1
+    for p in "$@"; do
+        if [[ -f "$PC_SRC_ROOT/$p" ]]; then found=0; fi
+    done
+    return "$found"
+}
+
 # pc_codeowners_locations <forge> -> ordered candidate paths, one per line
 pc_codeowners_locations() {
     case "$1" in
@@ -356,36 +420,25 @@ pc_codeowners_locations() {
     esac
 }
 
-# pc_codeowners_locate <root> <forge> <base_ref> -> relative path; exit 1 when absent on base_ref
-pc_codeowners_locate() {
-    local root="$1" forge="$2" ref="$3" loc locs worktree=0
-    locs=$(pc_codeowners_locations "$forge") || return 1
-    while IFS= read -r loc; do
-        if git -C "$root" cat-file -e "$ref:$loc" 2>/dev/null; then
-            printf '%s\n' "$loc"
-            return 0
-        fi
-        [[ -f "$root/$loc" ]] && worktree=1
-    done <<<"$locs"
-    if (( worktree )); then echo worktree_only >&2; fi
-    return 1
-}
-
-# pc_codeowners_locate_api <host> <project> <base> -> relative path of the first GitLab location present on base
-# Also sets PC_FILE_BODY to that file's text; call without a subshell to keep it.
-pc_codeowners_locate_api() {
-    local host="$1" project="$2" base="$3" loc locs rc
-    locs=$(pc_codeowners_locations gitlab)
-    while IFS= read -r loc; do
+# pc_codeowners_find <forge> -> path of the first location present on the source (an empty file counts as present);
+# exit 1 when none is, with worktree_only on stderr if the working tree has one; exit 2 on a read failure.
+# Sets PC_FILE_BODY to the file's text; call without a subshell to keep it.
+pc_codeowners_find() {
+    local forge="$1" loc body rc
+    local -a locs=()
+    PC_FILE_BODY=""
+    while IFS= read -r loc; do locs+=("$loc"); done < <(pc_codeowners_locations "$forge")
+    (( ${#locs[@]} )) || return 1
+    for loc in "${locs[@]}"; do
         rc=0
-        pc_template_api_file "$host" "$project" "$base" "$loc" codeowners || rc=$?
+        body=$(pc_src_read "$loc" codeowners && printf x) || rc=$?
         if (( rc == 44 )); then continue; fi
         if (( rc != 0 )); then return 2; fi
-        if [[ -n "${PC_FILE_BODY//$'\n'/}" ]]; then
-            printf '%s\n' "$loc"
-            return 0
-        fi
-    done <<<"$locs"
+        PC_FILE_BODY=${body%x}
+        printf '%s\n' "$loc"
+        return 0
+    done
+    if pc_src_worktree_only "${locs[@]}"; then echo worktree_only >&2; fi
     return 1
 }
 
@@ -792,12 +845,10 @@ pc_template_choose() {
     else printf 'missing\t\n'; fi
 }
 
-# pc_template <forge> <root> <base_ref> -> template JSON read from base_ref; worktree_only when only the working tree has one
-pc_template() {
-    local forge="$1" root="$2" ref="$3" listing info def alts choice status path wt=false body="" f
-    listing=$(git -C "$root" -c core.quotepath=false ls-tree -r --name-only "$ref" 2>/dev/null) || listing=""
-    info=$(jq -nRc --arg forge "$forge" '
-        [inputs] as $paths
+# pc_template_match <forge> -> {default, alternatives} for the paths on stdin; file and directory names match ignoring case
+pc_template_match() {
+    jq -nRc --arg forge "$1" '
+        [inputs | select(. != "")] as $paths
         | (if $forge == "github"
            then [".github/pull_request_template.md", "pull_request_template.md", "docs/pull_request_template.md"]
            else [".gitlab/merge_request_templates/default.md"] end) as $locs
@@ -805,62 +856,44 @@ pc_template() {
            else "^\\.gitlab/merge_request_templates/[^/]+\\.md$" end) as $dir
         | ([$locs[] as $l | ($paths | map(select(ascii_downcase == $l)) | sort | .[0]) | select(. != null)] | .[0]) as $dflt
         | {default: $dflt,
-           alternatives: ($paths | map(select((ascii_downcase | test($dir)) and . != $dflt)) | sort)}' <<<"$listing")
+           alternatives: ($paths | map(select((ascii_downcase | test($dir)) and . != $dflt)) | sort)}'
+}
+
+# pc_template_worktree <forge> -> template paths in the working tree, one per line
+pc_template_worktree() {
+    local root="$PC_SRC_ROOT" f
+    {
+        if [[ "$1" == github ]]; then
+            find "$root" "$root/docs" -maxdepth 1 -type f || true
+            find "$root/.github" -maxdepth 2 -type f || true
+        else
+            find "$root/.gitlab" -maxdepth 2 -type f || true
+        fi
+    } 2>/dev/null | while IFS= read -r f; do printf '%s\n' "${f#"$root"/}"; done \
+        | pc_template_match "$1" | jq -r '(.default // empty), .alternatives[]'
+}
+
+# pc_template_find <forge> -> template JSON read from the source; returns 2 when a listing or read fails
+# The api source lists only <dir>, which holds every GitLab candidate; the api source is GitLab-only.
+pc_template_find() {
+    local forge="$1" dir=.gitlab/merge_request_templates listing rc=0 info def alts choice status path wt=false body="" f
+    local -a cands=()
+    listing=$(pc_src_list "$dir" template) || rc=$?
+    if (( rc != 0 && rc != 44 )); then return 2; fi
+    info=$(printf '%s\n' "$listing" | pc_template_match "$forge")
     def=$(jq -r '.default // empty' <<<"$info")
     alts=$(jq -c .alternatives <<<"$info")
     choice=$(pc_template_choose "$def" "$alts")
     status=${choice%%$'\t'*}; path=${choice#*$'\t'}
     if [[ -n "$path" ]]; then
-        body=$(git -C "$root" show "$ref:$path" 2>/dev/null; printf x)
+        rc=0; body=$(pc_src_read "$path" template && printf x) || rc=$?
+        if (( rc != 0 )); then return 2; fi
         body=${body%x}
     elif [[ "$status" == missing ]]; then
-        while IFS= read -r f; do
-            [[ -n "$f" ]] && wt=true
-        done < <(
-            if [[ "$forge" == github ]]; then
-                find "$root/.github" "$root" "$root/docs" -maxdepth 1 -type f -iname pull_request_template.md 2>/dev/null
-                find "$root/.github" -maxdepth 2 -ipath '*/pull_request_template/*.md' -type f 2>/dev/null
-            else
-                find "$root/.gitlab/merge_request_templates" -maxdepth 1 -type f -iname '*.md' 2>/dev/null
-            fi)
+        while IFS= read -r f; do cands+=("$f"); done < <(pc_template_worktree "$forge")
+        if (( ${#cands[@]} )) && pc_src_worktree_only "${cands[@]}"; then wt=true; fi
     fi
-    printf '%s' "$body" | pc_template_emit "$status" "$path" "$ref" "$wt" "$alts"
-}
-
-# pc_template_api_file <host> <project> <base> <path> [step] -> sets PC_FILE_BODY; 44 when absent, 2 on any other failure
-pc_template_api_file() {
-    local host="$1" project="$2" base="$3" fp="$4" step="${5:-template}" raw rc=0 enc
-    PC_FILE_BODY=""
-    enc=$(jq -rn --arg p "$fp" '$p | @uri')
-    raw=$(PC_CLI_TOLERATE_404=1 pc_cli "$step" glab api -R "$host/$project" \
-        "projects/${project//\//%2F}/repository/files/$enc?ref=$base") || rc=$?
-    if (( rc == 44 )); then return 44; fi
-    if (( rc != 0 )); then return 2; fi
-    PC_FILE_BODY=$(jq -r '.content // empty' <<<"$raw" | base64 --decode 2>/dev/null; printf x)
-    PC_FILE_BODY=${PC_FILE_BODY%x}
-}
-
-# pc_template_api <host> <project> <base> -> template JSON for the GitLab locations via the files API; returns 2 on failure
-pc_template_api() {
-    local host="$1" project="$2" base="$3" dir=.gitlab/merge_request_templates
-    local def="" alts="[]" tree rc name choice status path body=""
-    rc=0
-    tree=$(PC_CLI_TOLERATE_404=1 pc_cli template glab api -R "$host/$project" \
-        "projects/${project//\//%2F}/repository/tree?path=${dir//\//%2F}&ref=$base&per_page=100") || rc=$?
-    if (( rc == 0 )); then
-        def=$(jq -r '[.[] | select(.type == "blob" and (.name | ascii_downcase) == "default.md") | .path] | sort | .[0] // empty' <<<"$tree")
-        alts=$(jq -c --arg d "$def" '[.[] | select(.type == "blob" and (.name | test("\\.md$")) and .path != $d) | .path] | sort' <<<"$tree")
-    elif (( rc != 44 )); then
-        return 2
-    fi
-    choice=$(pc_template_choose "$def" "$alts")
-    status=${choice%%$'\t'*}; path=${choice#*$'\t'}
-    if [[ -n "$path" ]]; then
-        rc=0; pc_template_api_file "$host" "$project" "$base" "$path" || rc=$?
-        if (( rc != 0 )); then return 2; fi
-        body="$PC_FILE_BODY"
-    fi
-    printf '%s' "$body" | pc_template_emit "$status" "$path" "api:$project@$base" false "$alts"
+    printf '%s' "$body" | pc_template_emit "$status" "$path" "$(pc_src_ref)" "$wt" "$alts"
 }
 
 # pc_resolve_context <forge> <host> <path> <target> <root> <base> <base_ref> <me> <workdir> <diff_ok> -> JSON of
@@ -869,42 +902,32 @@ pc_template_api() {
 # Every lookup names the target project when one is given.
 pc_resolve_context() {
     local forge="$1" host="$2" path="$3" target="$4" root="$5" base="$6" base_ref="$7" me="$8" w="$9" diff_ok="${10}"
-    local proj="${target:-$path}" gref="$base_ref" api=0 co_status=missing co_path="" co_ref="$base_ref" co_wt=false
+    local proj="${target:-$path}" co_status=missing co_path="" co_ref co_wt=false
     local text="" have=0 rc=0 blocked=0 source=none login cnt e n=0 has_eligible=0 known=1
     [[ "$forge" == github || "$forge" == gitlab ]] || known=0
-    if [[ -n "$target" ]]; then
-        if [[ "$forge" == gitlab ]]; then api=1; co_ref="api:$proj@$base"
-        elif [[ -n "$base_ref" ]]; then gref="FETCH_HEAD"; fi
+    if [[ -n "$target" && "$forge" == gitlab ]]; then
+        pc_src_init api "$root" "$base_ref" "$host" "$proj" "$base"
+    else
+        pc_src_init git "$root" "$base_ref" "$host" "$proj" "$base"
     fi
+    co_ref=$(pc_src_ref)
     printf '{"sections":[],"entries":[],"invalid_lines":[]}' > "$w/parsed.json"
     printf '[]' > "$w/matches.json"
     printf '{"reviewers":[],"unresolved":[],"blocked":false}' > "$w/rv.json"
     printf 'null' > "$w/hist.json"
     : > "$w/hrows"
 
-    if (( known == 0 )); then
+    if (( known == 0 )) || [[ -z "$co_ref" ]]; then
         co_status=error
-    elif (( api )); then
-        pc_codeowners_locate_api "$host" "$proj" "$base" > "$w/co_path" || rc=$?
+    else
+        pc_codeowners_find "$forge" > "$w/co_path" 2> "$w/err" || rc=$?
         co_path=$(<"$w/co_path")
         case "$rc" in
             0) text="$PC_FILE_BODY"; have=1; co_status=ok ;;
-            1) co_status=missing ;;
+            1) co_status=missing
+               if grep -q worktree_only "$w/err"; then co_wt=true; fi ;;
             *) co_status=error ;;
         esac
-    elif [[ -n "$gref" ]]; then
-        co_path=$(pc_codeowners_locate "$root" "$forge" "$gref" 2>"$w/err") || rc=$?
-        if (( rc == 0 )); then
-            if text=$(git -C "$root" show "$gref:$co_path" 2>/dev/null; printf x); then
-                text=${text%x}; have=1; co_status=ok
-            else
-                co_status=error; pc_note codeowners "cannot read $co_path at $gref"
-            fi
-        elif grep -q worktree_only "$w/err" 2>/dev/null; then
-            [[ -n "$target" ]] || co_wt=true
-        fi
-    else
-        co_status=error
     fi
     if [[ "$co_status" != ok ]]; then co_path=""; fi
 
@@ -945,13 +968,11 @@ pc_resolve_context() {
 
     if (( known == 0 )) || [[ -z "$base" ]]; then
         pc_template_emit missing "" "$base_ref" false '[]' </dev/null > "$w/tpl.json"
-    elif (( api )); then
-        pc_template_api "$host" "$proj" "$base" > "$w/tpl.json" \
-            || pc_template_emit missing "" "api:$proj@$base" false '[]' </dev/null > "$w/tpl.json"
-    elif [[ -n "$gref" ]]; then
-        pc_template "$forge" "$root" "$gref" | jq -c --arg ref "$base_ref" --argjson t "$([[ -n "$target" ]] && echo true || echo false)" '.ref = $ref | if $t then .worktree_only = false else . end' > "$w/tpl.json"
-    else
+    elif [[ -z "$co_ref" ]]; then
         pc_template_emit missing "" "" false '[]' </dev/null > "$w/tpl.json"
+    else
+        pc_template_find "$forge" > "$w/tpl.json" \
+            || pc_template_emit missing "" "$co_ref" false '[]' </dev/null > "$w/tpl.json"
     fi
 
     jq -n --arg path "$co_path" --arg ref "$co_ref" --arg status "$co_status" --argjson wt "$co_wt" \
