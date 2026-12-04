@@ -189,27 +189,25 @@ pc_resolve() {
     esac
     head=$(git -C "$root" symbolic-ref --short -q HEAD 2>/dev/null) || head=""
 
-    ctxdir=$(mktemp -d "${TMPDIR:-/tmp}/pc-ctx.XXXXXX")
+    pc_scratch_init || return 1
+    ctxdir=$PC_SCRATCH
     printf '%s' "$files" > "$ctxdir/files"
     pc_resolve_context "$forge" "$host" "$path" "$target" "$root" "$base" "$base_ref" "$me" "$ctxdir" "$diff_ok" > "$ctxdir/ctx.json"
     pc_document "$forge" "$host" "$path" "$root" "$base" "$base_ref" "$target" "$me" "$diff_ok" "$ctxdir" "$head"
-    rm -rf "$ctxdir"
 }
 
 # pc_document <forge> <host> <path> <root> <base> <base_ref> <target> <me> <diff_ok> <ctxdir> <head>
 # -> the resolve document from <ctxdir>/files and <ctxdir>/ctx.json; a minimal document if assembly fails
 pc_document() {
     local forge="$1" host="$2" path="$3" root="$4" base="$5" base_ref="$6" target="$7" me="$8" diff_ok="$9" w="${10}" head="${11}"
-    local mesrc="glab api user"
-    [[ "$forge" == github ]] && mesrc="gh api user"
     jq -n --arg forge "$forge" --arg host "$host" --arg path "$path" --arg dir "$root" --slurpfile ctx "$w/ctx.json" \
         --arg base "$base" --arg base_ref "$base_ref" --arg target "$target" --arg me "$me" --arg head "$head" \
-        --rawfile files "$w/files" --arg mesrc "$mesrc" --argjson diff_ok "$diff_ok" --slurpfile errors "$PC_ERRORS" '
+        --rawfile files "$w/files" --argjson diff_ok "$diff_ok" --slurpfile errors "$PC_ERRORS" '
         def nul: if . == "" then null else . end;
         {repo: {forge: $forge, host: $host, path: $path, dir: $dir,
                 base: ($base | nul), base_ref: ($base_ref | nul),
                 head: ($head | nul), target: ($target | nul)},
-         me: (if $me == "" then null else {login: $me, source: $mesrc} end),
+         me: (if $me == "" then null else {login: $me, source: ((if $forge == "github" then "gh" else "glab" end) + " api user")} end),
          changed_files: (if $diff_ok == 1 then [$files | split("\n")[] | select(. != "")] else null end),
          errors: $errors} + $ctx[0]' 2>/dev/null && return 0
     pc_note document "cannot assemble the resolve document"
@@ -373,17 +371,16 @@ pc_codeowners_locate() {
 }
 
 # pc_codeowners_locate_api <host> <project> <base> -> relative path of the first GitLab location present on base
+# Also sets PC_FILE_BODY to that file's text; call without a subshell to keep it.
 pc_codeowners_locate_api() {
-    local host="$1" project="$2" base="$3" loc locs raw content rc
+    local host="$1" project="$2" base="$3" loc locs rc
     locs=$(pc_codeowners_locations gitlab)
     while IFS= read -r loc; do
         rc=0
-        raw=$(PC_CLI_TOLERATE_404=1 pc_cli codeowners glab api -R "$host/$project" \
-            "projects/${project//\//%2F}/repository/files/${loc//\//%2F}?ref=$base") || rc=$?
+        pc_template_api_file "$host" "$project" "$base" "$loc" codeowners || rc=$?
         if (( rc == 44 )); then continue; fi
         if (( rc != 0 )); then return 2; fi
-        content=$(jq -r '.content // empty' <<<"$raw" | base64 --decode 2>/dev/null) || continue
-        if [[ -n "$content" ]]; then
+        if [[ -n "${PC_FILE_BODY//$'\n'/}" ]]; then
             printf '%s\n' "$loc"
             return 0
         fi
@@ -394,7 +391,7 @@ pc_codeowners_locate_api() {
 # pc_codeowners_parse <forge> -> JSON {sections, entries, invalid_lines}; CODEOWNERS text on stdin
 pc_codeowners_parse() {
     local forge="$1" line text n=0 tok pat i found lname lc
-    local s_name=("Code Owners") s_opt=(1) s_appr=(1) s_def=("") s_line=(0)
+    local s_name=("Code Owners") s_lc=("code owners") s_opt=(1) s_appr=(1) s_def=("") s_line=(0)
     local cur=0 entries="" invalid="" optional appr defaults rest owners exclusion bad secs=""
     local -a toks
     local esc='\ ' masked tmp rc=0
@@ -430,12 +427,12 @@ pc_codeowners_parse() {
             lc=$(printf '%s' "$lname" | tr '[:upper:]' '[:lower:]')
             found=-1
             for ((i=0; i<${#s_name[@]}; i++)); do
-                if [[ "$(printf '%s' "${s_name[i]}" | tr '[:upper:]' '[:lower:]')" == "$lc" ]]; then
+                if [[ "${s_lc[i]}" == "$lc" ]]; then
                     found=$i; break
                 fi
             done
             if (( found < 0 )); then
-                s_name+=("$lname"); s_opt+=("$optional"); s_appr+=("${appr:-1}")
+                s_name+=("$lname"); s_lc+=("$lc"); s_opt+=("$optional"); s_appr+=("${appr:-1}")
                 s_def+=("$defaults"); s_line+=("$n")
                 found=$((${#s_name[@]}-1))
             else
@@ -527,7 +524,8 @@ pc_match_pattern() {
     [[ -n "$paths" ]] || return 0
     rel="${pattern#/}"
     if [[ "$pattern" == */* && "$pattern" != */ && "$pattern" != *'**'* && "${rel##*/}" == *'*'* ]]; then
-        depth=$(printf '%s' "$rel" | tr -cd '/' | wc -c | tr -d ' ')
+        local slashes="${rel//[!\/]/}"
+        depth=${#slashes}
     fi
     if [[ "$pattern" == \#* ]]; then pattern="\\$pattern"; fi
     printf '%s\n' "$pattern" > "$PC_SCRATCH/.git/info/exclude"
@@ -544,9 +542,10 @@ pc_codeowners_match() {
     local sec line pat owners exc had_noglob=0
     case "$-" in *f*) had_noglob=1 ;; esac
     set -f
-    table=$(mktemp "${TMPDIR:-/tmp}/pc-winners.XXXXXX")
-    matched=$(mktemp "${TMPDIR:-/tmp}/pc-matched.XXXXXX")
-    next=$(mktemp "${TMPDIR:-/tmp}/pc-next.XXXXXX")
+    pc_scratch_init || return 1
+    table=$(mktemp "$PC_SCRATCH/winners.XXXXXX")
+    matched=$(mktemp "$PC_SCRATCH/matched.XXXXXX")
+    next=$(mktemp "$PC_SCRATCH/next.XXXXXX")
     while IFS=$'\t' read -r sec line pat owners exc; do
         pc_match_pattern "$pat" < "$changed" > "$matched"
         [[ -s "$matched" ]] || continue
@@ -575,11 +574,6 @@ pc_codeowners_match() {
     return 0
 }
 
-# pc_same_login <a> <b> -> 0 when equal ignoring case
-pc_same_login() {
-    [[ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]]
-}
-
 # pc_classify_token <forge> <token> -> user|group|team|role|email|bot
 pc_classify_token() {
     local forge="$1" tok="$2"
@@ -589,7 +583,6 @@ pc_classify_token() {
         ?*@*) printf 'email' ;;
         @*/*) if [[ "$forge" == gitlab ]]; then printf 'group'; else printf 'team'; fi ;;
         @*) printf 'user' ;;
-        *@*) printf 'email' ;;
         *) printf 'user' ;;
     esac
 }
@@ -623,8 +616,21 @@ pc_expand_role() {
         developer|developers) level=30 ;;
         *) return 2 ;;
     esac
-    rows=$(pc_members_pages "$1" "$2" "projects/${2//\//%2F}/members/all") || return 1
+    rows=$(pc_project_members "$1" "$2") || return 1
     jq -r --argjson t "$level" 'select(.access_level >= $t) | .username' <<<"$rows"
+}
+
+# pc_project_members <host> <project> -> member objects, fetched once per run and cached in $PC_SCRATCH; non-zero on failure
+pc_project_members() {
+    local rows
+    pc_scratch_init || return 1
+    if [[ -f "$PC_SCRATCH/members.failed" ]]; then return 1; fi
+    if [[ ! -f "$PC_SCRATCH/members.json" ]]; then
+        rows=$(pc_members_pages "$1" "$2" "projects/${2//\//%2F}/members/all") \
+            || { : > "$PC_SCRATCH/members.failed"; return 1; }
+        printf '%s\n' "$rows" > "$PC_SCRATCH/members.json"
+    fi
+    cat "$PC_SCRATCH/members.json"
 }
 
 # pc_eligibility <forge> <host> <project> <login> -> eligible|ineligible|unknown
@@ -634,8 +640,7 @@ pc_eligibility() {
     case "$forge" in
         gitlab)
             if [[ ! -f "$PC_SCRATCH/members" ]]; then
-                rows=$(pc_members_pages "$host" "$project" "projects/${project//\//%2F}/members/all") \
-                    || { printf 'unknown'; return 0; }
+                rows=$(pc_project_members "$host" "$project") || { printf 'unknown'; return 0; }
                 jq -r '.username' <<<"$rows" | tr '[:upper:]' '[:lower:]' > "$PC_SCRATCH/members"
             fi
             name=$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')
@@ -658,9 +663,9 @@ pc_reviewers_from_matches() {
     local forge="$1" host="$2" project="$3" me="$4" matches="$5"
     local tok kind name names kept n res unres elig login e blocked=0 reason rc
     pc_scratch_init || return 1
-    res=$(mktemp "${TMPDIR:-/tmp}/pc-res.XXXXXX")
-    unres=$(mktemp "${TMPDIR:-/tmp}/pc-unres.XXXXXX")
-    elig=$(mktemp "${TMPDIR:-/tmp}/pc-elig.XXXXXX")
+    res=$(mktemp "$PC_SCRATCH/res.XXXXXX")
+    unres=$(mktemp "$PC_SCRATCH/unres.XXXXXX")
+    elig=$(mktemp "$PC_SCRATCH/elig.XXXXXX")
     while IFS= read -r tok; do
         [[ -n "$tok" ]] || continue
         kind=$(pc_classify_token "$forge" "$tok")
@@ -700,8 +705,8 @@ pc_reviewers_from_matches() {
         if [[ "$kind" != user ]]; then e="$n"; fi
         while IFS= read -r name; do
             [[ -n "$name" ]] || continue
-            printf '%s\t%s\tuser\t%s\n' "$tok" "$name" "$e" >> "$res"
-        done <<<"$kept"
+            printf '%s\t%s\tuser\t%s\n' "$tok" "$name" "$e"
+        done <<<"$kept" >> "$res"
     done < <(jq -r '[.[] | select(.excluded | not) | .owners[]] | unique | .[]' "$matches")
     while IFS= read -r login; do
         [[ -n "$login" ]] || continue
@@ -714,8 +719,10 @@ pc_reviewers_from_matches() {
         def lines($s): [$s | split("\n")[] | select(. != "") | split("\t")];
         (reduce lines($elig)[] as $r ({}; .[$r[0] | ascii_downcase] = $r[1])) as $el
         | [lines($res)[] | {token: .[0], login: .[1], kind: .[2], expanded: (.[3] // "")}] as $rows
-        | def sources($r): [$m[0][] | select((.excluded | not) and (.owners | index($r.token)))
-              | {section, pattern}] | unique
+        | (reduce ($m[0][] | select(.excluded | not)) as $x ({};
+              reduce $x.owners[] as $o (.; .[$o] += [{section: $x.section, pattern: $x.pattern}]))
+           | map_values(unique)) as $src
+        | def sources($r): ($src[$r.token] // [])
               | map({kind: "codeowners", section, pattern, token: $r.token}
                     + (if $r.expanded == "" then {} else {expanded: ($r.expanded | tonumber)} end));
         {reviewers: ($rows | group_by(.login | ascii_downcase)
@@ -819,17 +826,17 @@ pc_template() {
     printf '%s' "$body" | pc_template_emit "$status" "$path" "$ref" "$wt" "$alts"
 }
 
-# pc_template_api_file <host> <project> <base> <path> -> sets PC_TPL_BODY; 44 when absent, 2 on any other failure
+# pc_template_api_file <host> <project> <base> <path> [step] -> sets PC_FILE_BODY; 44 when absent, 2 on any other failure
 pc_template_api_file() {
-    local host="$1" project="$2" base="$3" fp="$4" raw rc=0 enc
-    PC_TPL_BODY=""
+    local host="$1" project="$2" base="$3" fp="$4" step="${5:-template}" raw rc=0 enc
+    PC_FILE_BODY=""
     enc=$(jq -rn --arg p "$fp" '$p | @uri')
-    raw=$(PC_CLI_TOLERATE_404=1 pc_cli "${PC_FILE_STEP:-template}" glab api -R "$host/$project" \
+    raw=$(PC_CLI_TOLERATE_404=1 pc_cli "$step" glab api -R "$host/$project" \
         "projects/${project//\//%2F}/repository/files/$enc?ref=$base") || rc=$?
     if (( rc == 44 )); then return 44; fi
     if (( rc != 0 )); then return 2; fi
-    PC_TPL_BODY=$(jq -r '.content // empty' <<<"$raw" | base64 --decode 2>/dev/null; printf x)
-    PC_TPL_BODY=${PC_TPL_BODY%x}
+    PC_FILE_BODY=$(jq -r '.content // empty' <<<"$raw" | base64 --decode 2>/dev/null; printf x)
+    PC_FILE_BODY=${PC_FILE_BODY%x}
 }
 
 # pc_template_api <host> <project> <base> -> template JSON for the GitLab locations via the files API; returns 2 on failure
@@ -850,7 +857,7 @@ pc_template_api() {
     if [[ -n "$path" ]]; then
         rc=0; pc_template_api_file "$host" "$project" "$base" "$path" || rc=$?
         if (( rc != 0 )); then return 2; fi
-        body="$PC_TPL_BODY"
+        body="$PC_FILE_BODY"
     fi
     printf '%s' "$body" | pc_template_emit "$status" "$path" "api:$project@$base" false "$alts"
 }
@@ -876,11 +883,10 @@ pc_resolve_context() {
     if (( known == 0 )); then
         co_status=error
     elif (( api )); then
-        co_path=$(pc_codeowners_locate_api "$host" "$proj" "$base") || rc=$?
+        pc_codeowners_locate_api "$host" "$proj" "$base" > "$w/co_path" || rc=$?
+        co_path=$(<"$w/co_path")
         case "$rc" in
-            0) rc=0
-               PC_FILE_STEP=codeowners pc_template_api_file "$host" "$proj" "$base" "$co_path" || rc=$?
-               if (( rc == 0 )); then text="$PC_TPL_BODY"; have=1; co_status=ok; else co_status=error; fi ;;
+            0) text="$PC_FILE_BODY"; have=1; co_status=ok ;;
             1) co_status=missing ;;
             *) co_status=error ;;
         esac
@@ -919,12 +925,14 @@ pc_resolve_context() {
             if pc_history "$forge" "$host" "$proj" "$me" > "$w/hist.json"; then
                 while IFS=$'\t' read -r login cnt; do
                     [[ -n "$login" ]] || continue
-                    if jq -e --arg l "$login" 'any(.reviewers[]; .login | ascii_downcase == ($l | ascii_downcase))' "$w/rv.json" >/dev/null; then continue; fi
                     e=$(pc_eligibility "$forge" "$host" "$proj" "$login")
                     if [[ "$e" == unknown ]]; then blocked=1; break; fi
                     if [[ "$e" == eligible ]]; then n=$((n+1)); fi
                     printf '%s\t%s\t%s\n' "$login" "$e" "$cnt" >> "$w/hrows"
-                done < <(jq -r '.candidates[] | select(.suggested) | [.login, (.count | tostring)] | @tsv' "$w/hist.json")
+                done < <(jq -r --slurpfile rv "$w/rv.json" '
+                    (($rv[0].reviewers // []) | map(.login | ascii_downcase)) as $have
+                    | .candidates[] | select(.suggested and ((.login | ascii_downcase) as $l | $have | index($l) | not))
+                    | [.login, (.count | tostring)] | @tsv' "$w/hist.json")
                 if (( blocked == 0 && n > 0 )); then source=history; fi
             else
                 printf 'null' > "$w/hist.json"; blocked=1

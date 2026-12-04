@@ -662,7 +662,7 @@ rm -rf "${PC_SCRATCH:-}"
 echo "tokens"
 PC_ERRORS="$TMPHOME/tok-errors.jsonl"; : > "$PC_ERRORS"; export PC_ERRORS
 PC_SCRATCH=""; pc_scratch_init
-mkmembers() { printf '[{"username":"alice","access_level":50},{"username":"bob","access_level":40},{"username":"carol","access_level":40},{"username":"dan","access_level":30},{"username":"erin","access_level":20}]\n' > "$FIX/glab-members-p1.json"; rm -f "$FIX/glab-members-p2.json" "$PC_SCRATCH/members"; }
+mkmembers() { printf '[{"username":"alice","access_level":50},{"username":"bob","access_level":40},{"username":"carol","access_level":40},{"username":"dan","access_level":30},{"username":"erin","access_level":20}]\n' > "$FIX/glab-members-p1.json"; rm -f "$FIX/glab-members-p2.json" "$PC_SCRATCH/members" "$PC_SCRATCH/members.json" "$PC_SCRATCH/members.failed"; }
 mkmembers
 GLH=gitlab.example.com; GLP=group/project
 assert_eq "role token" role "$(pc_classify_token gitlab @@maintainer)"
@@ -680,11 +680,9 @@ assert_eq "role developers >= 30" $'alice\nbob\ncarol\ndan' "$(pc_expand_role $G
 assert_eq "role developer singular" $'alice\nbob\ncarol\ndan' "$(pc_expand_role $GLH $GLP developer)"
 assert_eq "role excludes below threshold" 0 "$(pc_expand_role $GLH $GLP developers | grep -c '^erin$')"
 assert_eq "unknown role returns 2" 2 "$(pc_expand_role $GLH $GLP reporter >/dev/null 2>&1; echo $?)"
-: > "$ARGV_LOG"
+: > "$ARGV_LOG"; rm -f "$PC_SCRATCH/members.json"
 pc_expand_role $GLH $GLP owners >/dev/null
 assert_contains "project path url-encoded" "projects/group%2Fproject/members/all?per_page=100&page=1" "$(cat "$ARGV_LOG")"
-assert_eq "same_login ignores case" 0 "$(pc_same_login Alice alice; echo $?)"
-assert_eq "same_login rejects different" 1 "$(pc_same_login alice alicia; echo $?)"
 cp "$SCRIPT_DIR/fixtures/pr-context/glab-members-p1.json" "$FIX/glab-group-p1.json"
 echo '[{"username":"zoe","access_level":30}]' > "$FIX/glab-group-p2.json"
 : > "$ARGV_LOG"
@@ -702,7 +700,7 @@ assert_eq "gitlab ineligible" ineligible "$(pc_eligibility gitlab $GLH $GLP zed)
 : > "$ARGV_LOG"
 pc_eligibility gitlab $GLH $GLP alice >/dev/null; pc_eligibility gitlab $GLH $GLP dan >/dev/null
 assert_eq "members cached across calls" 0 "$(grep -c members/all "$ARGV_LOG")"
-rm -f "$PC_SCRATCH/members"; touch "$FIX/fail-members"
+rm -f "$PC_SCRATCH/members" "$PC_SCRATCH/members.json" "$PC_SCRATCH/members.failed"; touch "$FIX/fail-members"
 assert_eq "gitlab unknown on members failure" unknown "$(pc_eligibility gitlab $GLH $GLP bob)"
 rm -f "$FIX/fail-members"
 printf 'alice\n' > "$FIX/gh-collaborators.txt"
