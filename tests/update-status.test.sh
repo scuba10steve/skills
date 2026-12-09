@@ -639,7 +639,6 @@ assert_eq "commands duo" '["duo plugin marketplace update scuba10steve","duo plu
 
 
 echo "update-status.sh: re-pin commands in manual"
-assert_eq "remote path is safe for the manual tests" "0" "$(printf '%s' "$REMOTE" | LC_ALL=C grep -c '[^A-Za-z0-9._~:/@+-]')"
 repin_case() {
     local label="$1" expected="$2"
     assert_eq "$label: manual" "$expected" "$(q '.installs[0].manual')"
@@ -671,6 +670,11 @@ claude_case "repin unpinned behind" user 0.4.0 "$R1"
 assert_eq "repin unpinned behind: manual null" "behind,null" "$(rj '.state,.manual')"
 claude_case "repin pinned current" user 0.5.0 "$R4" v0.5.0
 assert_eq "repin pinned current: manual null" "current,null" "$(rj '.state,.manual')"
+
+US_URL="https://example.invalid/some_org/skills_pack.git"
+reset_home; put_claude user 0.4.0 "$R1" v0.4.0 "$US_URL"
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$REMOTE.insteadOf" GIT_CONFIG_VALUE_0="$US_URL" UPDATE_REMOTE="$US_URL" run_status_raw --harness claude
+assert_eq "underscore source: full command sentence" "To move to v0.5.0, run: claude plugin uninstall skills@scuba10steve && claude plugin marketplace remove scuba10steve && claude plugin marketplace add $US_URL#v0.5.0 && claude plugin install skills@scuba10steve" "$(q '.installs[0].manual')"
 
 UNSAFE_SPACE="$TMPROOT/fixtures/pa ck"; UNSAFE_SEMI="$TMPROOT/fixtures/pa;ck"
 cp -R "$REMOTE" "$UNSAFE_SPACE"; cp -R "$REMOTE" "$UNSAFE_SEMI"
