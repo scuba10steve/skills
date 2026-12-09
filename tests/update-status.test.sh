@@ -204,7 +204,7 @@ assert_eq "ahead: fields" "pinned,latest-tag,$R4,ahead,false,[]" "$(rj '.trackin
 
 claude_case "pinned behind" user 0.4.0 "$R1" v0.4.0
 assert_eq "pb: fields" "pinned,v0.4.0,behind,3,false,[]" "$(rj '.tracking,.ref,.state,.commit_count,.will_update,(.update_commands|tojson)')"
-assert_eq "pb: manual names latest tag" "true" "$(q '.installs[0].manual | (contains("v0.5.0") and contains("not exercised"))')"
+assert_eq "pb: manual names latest tag" "true" "$(q '.installs[0].manual | (startswith("To move to v0.5.0, run: ") and (contains("not exercised") | not))')"
 
 claude_case "diverged" user 0.4.0 "$SIDE"
 assert_eq "div: fields" "diverged,false,[]" "$(rj '.state,.will_update,(.commits|tojson)')"
@@ -638,6 +638,48 @@ assert_eq "commands codex" '["codex plugin marketplace upgrade scuba10steve"]' "
 assert_eq "commands duo" '["duo plugin marketplace update scuba10steve","duo plugin update skills@scuba10steve"]' "$(lib us_commands duo)"
 
 
+echo "update-status.sh: re-pin commands in manual"
+assert_eq "remote path is safe for the manual tests" "0" "$(printf '%s' "$REMOTE" | LC_ALL=C grep -c '[^A-Za-z0-9._~:/@+-]')"
+repin_case() {
+    local label="$1" expected="$2"
+    assert_eq "$label: manual" "$expected" "$(q '.installs[0].manual')"
+    assert_eq "$label: no update" "false,[]" "$(rj '.will_update,(.update_commands|tojson)')"
+}
+reset_home; put_claude user 0.4.0 "$R1" v0.4.0
+run_status --harness claude
+repin_case "repin claude" "To move to v0.5.0, run: claude plugin uninstall skills@scuba10steve && claude plugin marketplace remove scuba10steve && claude plugin marketplace add $REMOTE#v0.5.0 && claude plugin install skills@scuba10steve"
+reset_home; put_duo user 0.4.0 "$R1" v0.4.0
+run_status --harness duo
+repin_case "repin duo" "To move to v0.5.0, run: duo plugin uninstall skills@scuba10steve && duo plugin marketplace remove scuba10steve && duo plugin marketplace add $REMOTE#v0.5.0 && duo plugin install skills@scuba10steve"
+DUO_REPIN="To move to v0.5.0, run: duo plugin uninstall skills@scuba10steve && duo plugin marketplace remove scuba10steve && duo plugin marketplace add $REMOTE#v0.5.0 && duo plugin install skills@scuba10steve"
+reset_home; put_codex 0.4.0 "$R1" v0.4.0
+run_status --harness codex
+repin_case "repin codex" "To move to v0.5.0, run: codex plugin remove skills@scuba10steve && codex plugin marketplace remove scuba10steve && codex plugin marketplace add $REMOTE --ref v0.5.0 && codex plugin add skills@scuba10steve"
+reset_home; put_gemini "$R1" v0.4.0
+run_status --harness gemini
+repin_case "repin gemini" "To move to v0.5.0, run: gemini extensions uninstall skills && gemini extensions install $REMOTE --ref v0.5.0"
+reset_home; put_lock "rfr=$R1:v0.4.0" "pr=$R1:v0.4.0"
+run_status --harness opencode
+repin_case "repin folder" "To move to v0.5.0, run: npx skills add scuba10steve/skills#v0.5.0 -g -a <agent…>"
+
+duo_case "repin duo null revision, version differs" user 0.4.0 null v0.4.0
+assert_eq "repin duo norev differs: fields" "unknown,false,[]" "$(rj '.state,.will_update,(.update_commands|tojson)')"
+assert_eq "repin duo norev differs: manual" "$DUO_REPIN" "$(q '.installs[0].manual')"
+duo_case "repin duo null revision, version equal" user 0.5.0 null v0.4.0
+assert_eq "repin duo norev equal: manual null" "null,false" "$(rj '.manual,.will_update')"
+claude_case "repin unpinned behind" user 0.4.0 "$R1"
+assert_eq "repin unpinned behind: manual null" "behind,null" "$(rj '.state,.manual')"
+claude_case "repin pinned current" user 0.5.0 "$R4" v0.5.0
+assert_eq "repin pinned current: manual null" "current,null" "$(rj '.state,.manual')"
+
+UNSAFE_SPACE="$TMPROOT/fixtures/pa ck"; UNSAFE_SEMI="$TMPROOT/fixtures/pa;ck"
+cp -R "$REMOTE" "$UNSAFE_SPACE"; cp -R "$REMOTE" "$UNSAFE_SEMI"
+for U in "$UNSAFE_SPACE" "$UNSAFE_SEMI"; do
+    reset_home; put_claude user 0.4.0 "$R1" v0.4.0 "$U"
+    UPDATE_REMOTE="$U" run_status_raw --harness claude
+    assert_eq "unsafe source: fallback only" "behind,To move to v0.5.0, remove this install and add it again at that tag (see the README).,false" "$(rj '.state,.manual,.will_update')"
+done
+
 echo "update-status.sh: whole-document controls"
 reset_home; put_claude user 0.4.0 "$R1"; put_duo user 0.4.0 "$R1"; put_codex 0.5.0 "$R5"; put_gemini "$R1"; put_lock rfr="$R1" pr="$R1"
 snap() { (cd "$HOME" && { find . -type f -exec cksum {} + | sort; find . | sort; } | cksum); }
@@ -661,6 +703,8 @@ assert_eq "offline one error"    "1" "$(q '.errors | length')"
 assert_eq "offline home untouched" "$before" "$(snap)"
 run_status --harness cursor
 assert_eq "cursor marks nothing" "0" "$(q '[.installs[] | select(.caller)] | length')"
+
+assert_eq "no 'not exercised' in the script" "0" "$(grep -c 'not exercised' "$SCRIPT")"
 
 printf '\nTotal: %d pass, %d fail\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

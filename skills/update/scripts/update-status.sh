@@ -382,6 +382,28 @@ us_folder_state() {
     return 0
 }
 
+us_repin_text() {
+    local harness="$1" source="$2" tag="$3" cmds
+    if ! printf '%s' "$source" | jq -Rse 'test("\\A[A-Za-z0-9._~:/@+-]+\\z")' >/dev/null 2>&1; then
+        printf 'To move to %s, remove this install and add it again at that tag (see the README).' "$tag"
+        return 0
+    fi
+    case "$harness" in
+        claude|duo)
+            cmds="$harness plugin uninstall $US_PLUGIN_KEY && $harness plugin marketplace remove scuba10steve && $harness plugin marketplace add $source#$tag && $harness plugin install $US_PLUGIN_KEY" ;;
+        codex)
+            cmds="codex plugin remove $US_PLUGIN_KEY && codex plugin marketplace remove scuba10steve && codex plugin marketplace add $source --ref $tag && codex plugin add $US_PLUGIN_KEY" ;;
+        gemini)
+            cmds="gemini extensions uninstall skills && gemini extensions install $source --ref $tag" ;;
+        skills)
+            cmds="npx skills add $source#$tag -g -a <agent…>" ;;
+        *)
+            printf 'To move to %s, remove this install and add it again at that tag (see the README).' "$tag"
+            return 0 ;;
+    esac
+    printf 'To move to %s, run: %s' "$tag" "$cmds"
+}
+
 us_classify() {
     local raw harness method version revision ref source has_source user_scope
     local tracking="other" target="" target_sha="" target_version="" gate="" state="unknown"
@@ -502,8 +524,9 @@ us_classify() {
     if [[ "$wu" == true && "$cmds" == "[]" ]]; then
         wu=false
     fi
-    if [[ "$tracking" == pinned && "$state" == behind ]]; then
-        manual="Pinned installs move only by re-pinning: remove the install and add it again at $US_TAG using the README pinned install form (not exercised in the lab)."
+    if [[ "$tracking" == pinned ]] &&
+        { [[ "$state" == behind ]] || { [[ -z "$revision" && -n "$target_version" && "$version" != "$target_version" ]]; }; }; then
+        manual=$(us_repin_text "$harness" "$source" "$US_TAG")
     fi
 
     printf '%s' "$raw" | jq -c --arg caller "$US_HARNESS" --arg tracking "$tracking" --arg target "$target" \
