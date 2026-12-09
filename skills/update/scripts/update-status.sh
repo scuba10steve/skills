@@ -112,38 +112,53 @@ us_commands() {
     fi
 }
 
-us_read_claude() {
-    local plug="$HOME/.claude/plugins/installed_plugins.json"
-    local mk="$HOME/.claude/plugins/known_marketplaces.json"
-    local key="skills@scuba10steve" msrc="null" rows
-    [[ -f "$plug" ]] || return 0
+US_PLUGIN_KEY="skills@scuba10steve"
+US_MSRC="null"
+US_JQ_SOURCE='
+    def mref: ($m | if type == "object" then (.ref // null) else null end);
+    def msource: ($m | if type == "object" then (.url // .repo // .path // null)
+                       elif type == "string" then . else null end);
+'
+
+us_read_marketplace_source() {
+    local mk="$1"
+    US_MSRC="null"
+    [[ -f "$mk" ]] || return 0
+    if jq -e . "$mk" >/dev/null 2>&1; then
+        US_MSRC=$(jq -c '.scuba10steve.source // null' "$mk" 2>/dev/null) || US_MSRC="null"
+        [[ -n "$US_MSRC" ]] || US_MSRC="null"
+    else
+        us_err "cannot parse $mk"
+    fi
+    return 0
+}
+
+us_load_installs() {
+    local plug="$1" mk="$2"
+    [[ -f "$plug" ]] || return 1
     if ! jq -e . "$plug" >/dev/null 2>&1; then
         us_err "cannot parse $plug"
-        return 0
+        return 1
     fi
-    if ! jq -e --arg k "$key" '
+    if ! jq -e --arg k "$US_PLUGIN_KEY" '
         (.plugins | type) == "object" and
         (.plugins[$k] as $e | $e == null or
           (($e | type) == "array" and all($e[]; (.scope | type) == "string" and (.version | type) == "string")))' \
         "$plug" >/dev/null 2>&1; then
         us_err "unexpected shape in $plug"
-        return 0
+        return 1
     fi
-    if [[ -f "$mk" ]]; then
-        if jq -e . "$mk" >/dev/null 2>&1; then
-            msrc=$(jq -c '.scuba10steve.source // null' "$mk" 2>/dev/null) || msrc="null"
-            [[ -n "$msrc" ]] || msrc="null"
-        else
-            us_err "cannot parse $mk"
-        fi
-    fi
-    rows=$(jq -c --arg k "$key" --argjson m "$msrc" '
+    us_read_marketplace_source "$mk"
+    return 0
+}
+
+us_read_claude() {
+    local plug="$HOME/.claude/plugins/installed_plugins.json" rows
+    us_load_installs "$plug" "$HOME/.claude/plugins/known_marketplaces.json" || return 0
+    rows=$(jq -c --arg k "$US_PLUGIN_KEY" --argjson m "$US_MSRC" "$US_JQ_SOURCE"'
         (.plugins[$k] // [])[] |
         {harness: "claude", method: "plugin", scopes: [.scope], version: .version,
-         revision: (.gitCommitSha // null),
-         ref: ($m | if type == "object" then (.ref // null) else null end),
-         source: ($m | if type == "object" then (.url // .repo // .path // null)
-                       elif type == "string" then . else null end),
+         revision: (.gitCommitSha // null), ref: mref, source: msource,
          has_source: ($m != null), mixed: false}' "$plug" 2>/dev/null) || {
         us_err "cannot read installs from $plug"
         return 0
@@ -152,39 +167,14 @@ us_read_claude() {
 }
 
 us_read_duo() {
-    local plug="$HOME/.gitlab/duo/installed_plugins.json"
-    local mk="$HOME/.gitlab/duo/known_marketplaces.json"
-    local key="skills@scuba10steve" msrc="null" rows
-    [[ -f "$plug" ]] || return 0
-    if ! jq -e . "$plug" >/dev/null 2>&1; then
-        us_err "cannot parse $plug"
-        return 0
-    fi
-    if ! jq -e --arg k "$key" '
-        (.plugins | type) == "object" and
-        (.plugins[$k] as $e | $e == null or
-          (($e | type) == "array" and all($e[]; (.scope | type) == "string" and (.version | type) == "string")))' \
-        "$plug" >/dev/null 2>&1; then
-        us_err "unexpected shape in $plug"
-        return 0
-    fi
-    if [[ -f "$mk" ]]; then
-        if jq -e . "$mk" >/dev/null 2>&1; then
-            msrc=$(jq -c '.scuba10steve.source // null' "$mk" 2>/dev/null) || msrc="null"
-            [[ -n "$msrc" ]] || msrc="null"
-        else
-            us_err "cannot parse $mk"
-        fi
-    fi
-    rows=$(jq -c --arg k "$key" --argjson m "$msrc" '
+    local plug="$HOME/.gitlab/duo/installed_plugins.json" rows
+    us_load_installs "$plug" "$HOME/.gitlab/duo/known_marketplaces.json" || return 0
+    rows=$(jq -c --arg k "$US_PLUGIN_KEY" --argjson m "$US_MSRC" "$US_JQ_SOURCE"'
         (.plugins[$k] // []) as $e |
         if ($e | length) == 0 then empty else
           ($e | sort_by(.version | split(".") | map(tonumber? // 0)) | .[0]) as $lo |
           {harness: "duo", method: "plugin", scopes: [$e[].scope], version: $lo.version,
-           revision: ($lo.installedRevision // null),
-           ref: ($m | if type == "object" then (.ref // null) else null end),
-           source: ($m | if type == "object" then (.url // .repo // .path // null)
-                         elif type == "string" then . else null end),
+           revision: ($lo.installedRevision // null), ref: mref, source: msource,
            has_source: ($m != null),
            mixed: ((($e | map(.version) | unique | length) > 1) or (($e | map(.installedRevision) | unique | length) > 1))}
         end' "$plug" 2>/dev/null) || {
