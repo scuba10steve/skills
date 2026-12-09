@@ -78,8 +78,22 @@ export R1 R2 R3 R4 R5 SIDE
     cd "$NOTAGS" || exit 1
     g init -q -b main .
     echo x > README.md; g add -A; g commit -q -m "only"
+    write_manifest 0.5.0; g add -A; g commit -q -m "manifest"
 ) || { echo "fixture build failed" >&2; exit 1; }
 NOTAGS_SHA=$(g -C "$NOTAGS" rev-parse HEAD)
+NOTAGS_FIRST=$(g -C "$NOTAGS" rev-parse HEAD~1)
+
+CAP="$TMPROOT/fixtures/cap"
+mkdir -p "$CAP"
+(
+    cd "$CAP" || exit 1
+    g init -q -b main .
+    write_manifest 0.4.0; g add -A; g commit -q -m "base"
+    CAP_BASE=$(g rev-parse HEAD)
+    echo "$CAP_BASE" > "$TMPROOT/cap-base"
+    for i in $(seq 1 60); do echo "$i" > n.txt; g add -A; g commit -q -m "c$i"; done
+) || { echo "fixture build failed" >&2; exit 1; }
+CAP_BASE=$(cat "$TMPROOT/cap-base")
 
 mk_path_without() {
     local dir="$1" skip="$2" t p
@@ -129,6 +143,164 @@ run_status
 assert_eq "scratch removed"   "0" "$(ls -A "$TMPDIR" | wc -l | tr -d ' ')"
 UPDATE_REMOTE="$TMPROOT/nope" run_status_raw
 assert_eq "scratch removed on failure" "0" "$(ls -A "$TMPDIR" | wc -l | tr -d ' ')"
+
+FIX="$SCRIPT_DIR/fixtures/update"
+
+put_claude() {
+    local scope="$1" version="$2" rev="$3" ref="${4:-}" src="${5:-$REMOTE}" d="$HOME/.claude/plugins" key="skills@scuba10steve"
+    mkdir -p "$d"
+    [[ -f "$d/installed_plugins.json" ]] || jq --arg k "$key" '.plugins[$k] = []' "$FIX/claude-installed_plugins.json" > "$d/installed_plugins.json"
+    jq --arg k "$key" --arg s "$scope" --arg v "$version" --arg r "$rev" --slurpfile t "$FIX/claude-installed_plugins.json" '
+        .plugins[$k] += [$t[0].plugins[$k][0] | .scope = $s | .version = $v | .gitCommitSha = (if $r == "null" then null else $r end)]' \
+        "$d/installed_plugins.json" > "$d/tmp.json" && mv "$d/tmp.json" "$d/installed_plugins.json"
+    if [[ -z "${PUT_NO_MARKETPLACE:-}" ]]; then
+        jq --arg ref "$ref" --arg src "$src" --arg kind "${PUT_SOURCE_KIND:-url}" '
+            .scuba10steve.source |= (if $kind == "path" then {source: "directory", path: $src}
+                                     else .url = $src end)
+            | if $ref != "" then .scuba10steve.source.ref = $ref else . end' \
+            "$FIX/claude-known_marketplaces.json" > "$d/known_marketplaces.json"
+    fi
+}
+
+row() { printf '%s' "$OUT" | jq -c "[.installs[] | select($1)][0]"; }
+rj() { printf '%s' "$OUT" | jq -r ".installs[0] | [$1] | map(tostring) | join(\",\")"; }
+claude_case() {
+    local label="$1"; shift
+    reset_home
+    put_claude "$@"
+    run_status --harness claude
+    assert_eq "$label: one row" "1" "$(q '.installs | length')"
+    assert_eq "$label: identity" "claude,plugin,version,true" "$(rj '.harness,.method,.gate,.caller')"
+}
+err_names_file() { q '[(.errors | length), (.errors[0].text | contains("installed_plugins.json"))] | map(tostring) | join(",")'; }
+
+echo "update-status.sh: Claude Code reader and classifier"
+claude_case "unpinned behind, version changed" user 0.4.0 "$R1"
+assert_eq "ub: tracking and target" "default-branch,default-branch,$R5,0.5.0" "$(rj '.tracking,.target,.target_sha,.target_version')"
+assert_eq "ub: state" "behind,true,commits,4,null" "$(rj '.state,.will_update,.preview,.commit_count,.manual')"
+assert_eq "ub: first commit sha" "${R2:0:7}" "$(q '.installs[0].commits[0].sha')"
+EXPECT_SUBJECT=$(printf 'docs: "quoted" \\ back\ttab \303\274n\303\257')
+assert_eq "ub: subject byte for byte" "$EXPECT_SUBJECT" "$(q '.installs[0].commits[0].subject')"
+assert_eq "ub: commit list" "4" "$(q '.installs[0].commits | length')"
+assert_eq "ub: commands" '["claude plugin marketplace update scuba10steve","claude plugin update skills@scuba10steve --scope user"]' "$(q '.installs[0].update_commands' | jq -c .)"
+assert_eq "ub: all keys present" "true" "$(q '.installs[0] | (["harness","method","scopes","caller","version","revision","tracking","ref","gate","target","target_sha","target_version","state","will_update","preview","commit_count","commits","update_commands","manual","notes"] - keys) == []')"
+assert_eq "ub: scopes, version, revision, ref" "[\"user\"],0.4.0,$R1,null" "$(rj '(.scopes|tojson),.version,.revision,.ref')"
+UPDATE_REMOTE="$REMOTE" run_status_raw --harness codex
+assert_eq "ub: not caller for codex" "false" "$(q '.installs[0].caller')"
+UPDATE_REMOTE="$REMOTE" run_status_raw
+assert_eq "ub: no harness, not caller" "false" "$(q '.installs[0].caller')"
+
+claude_case "behind, version unchanged" user 0.5.0 "$R4"
+assert_eq "bu: fields" "behind,false,1,[]" "$(rj '.state,.will_update,.commit_count,(.update_commands|tojson)')"
+assert_eq "bu: note" "waits for a version bump" "$(q '.installs[0].notes | join("|")')"
+
+claude_case "current" user 0.5.0 "$R5"
+assert_eq "cur: fields" "current,false,[],0" "$(rj '.state,.will_update,(.commits|tojson),.commit_count')"
+
+claude_case "ahead with differing version" user 0.4.0 "$R5" v0.4.0
+assert_eq "ahead: fields" "pinned,latest-tag,$R4,ahead,false,[]" "$(rj '.tracking,.target,.target_sha,.state,.will_update,(.update_commands|tojson)')"
+
+claude_case "pinned behind" user 0.4.0 "$R1" v0.4.0
+assert_eq "pb: fields" "pinned,v0.4.0,behind,3,false,[]" "$(rj '.tracking,.ref,.state,.commit_count,.will_update,(.update_commands|tojson)')"
+assert_eq "pb: manual names latest tag" "true" "$(q '.installs[0].manual | (contains("v0.5.0") and contains("not exercised"))')"
+
+claude_case "diverged" user 0.4.0 "$SIDE"
+assert_eq "div: fields" "diverged,false,[]" "$(rj '.state,.will_update,(.commits|tojson)')"
+assert_eq "div: has note" "1" "$(q '.installs[0].notes | length')"
+
+ZEROS=0000000000000000000000000000000000000000
+claude_case "revision absent from remote" user 0.4.0 "$ZEROS"
+assert_eq "abs: fields" "unknown,false,[],0,$R5" "$(rj '.state,.will_update,(.commits|tojson),.commit_count,.target_sha')"
+assert_eq "abs: one note" "1" "$(q '.installs[0].notes | length')"
+
+claude_case "no revision in the record" user 0.4.0 null
+assert_eq "norev: fields" "null,unknown,[],$R5,0.5.0,true,version-only" "$(rj '.revision,.state,(.commits|tojson),.target_sha,.target_version,.will_update,.preview')"
+assert_eq "norev: note" "revision not recorded" "$(q '.installs[0].notes | join("|")')"
+assert_eq "norev: commands" "2" "$(q '.installs[0].update_commands | length')"
+
+reset_home
+put_claude user 0.4.0 "$NOTAGS_FIRST" "" "$NOTAGS"
+UPDATE_REMOTE="$NOTAGS" run_status_raw --harness claude
+assert_eq "notags: head version differs so the version rule gives true" "default-branch,behind,true" "$(rj '.tracking,.state,.will_update')"
+reset_home
+put_claude user 0.4.0 "$NOTAGS_FIRST" v0.4.0 "$NOTAGS"
+UPDATE_REMOTE="$NOTAGS" run_status_raw --harness claude
+assert_eq "notags with ref: other" "other,unknown,false" "$(rj '.tracking,.state,.will_update')"
+
+reset_home
+mkdir -p "$HOME/.claude/plugins"
+printf '{"version":2}\n' > "$HOME/.claude/plugins/installed_plugins.json"
+run_status --harness claude
+assert_eq "no plugins key: no rows" "0" "$(q '.installs | length')"
+assert_eq "no plugins key: one error naming file" "1,true" "$(err_names_file)"
+printf '{"version":2,"plugins":{"skills@scuba10steve":[{"scope":"user"}]}}\n' > "$HOME/.claude/plugins/installed_plugins.json"
+run_status --harness claude
+assert_eq "entry without version: no rows" "0" "$(q '.installs | length')"
+assert_eq "entry without version: one error naming file" "1,true" "$(err_names_file)"
+printf '{not json' > "$HOME/.claude/plugins/installed_plugins.json"
+run_status --harness claude
+assert_eq "malformed: no rows" "0" "$(q '.installs | length')"
+assert_eq "malformed: one error naming file" "1,true" "$(err_names_file)"
+printf '{"version":2,"plugins":{"skills@scuba10steve":[]}}\n' > "$HOME/.claude/plugins/installed_plugins.json"
+run_status --harness claude
+assert_eq "empty entry: no rows, no errors" "0,0" "$(q '[(.installs | length), (.errors | length)] | map(tostring) | join(",")')"
+
+claude_case "ref is a branch" user 0.4.0 "$R1" main
+assert_eq "branch: fields" "other,null,null,null,unknown,[]" "$(rj '.tracking,.target,.target_sha,.target_version,.state,(.update_commands|tojson)')"
+claude_case "ref is a SHA" user 0.4.0 "$R1" "$R2"
+assert_eq "sha ref: tracking" "other,false" "$(rj '.tracking,.will_update')"
+claude_case "ref is an unknown tag" user 0.4.0 "$R1" v9.9.9
+assert_eq "unknown tag: tracking" "other,unknown" "$(rj '.tracking,.state')"
+
+claude_case "fork source" user 0.4.0 "$R1" "" "https://github.com/someone/skills-fork.git"
+assert_eq "fork: tracking and note" "other,true" "$(rj '.tracking,(.notes | join("|") | contains("someone/skills-fork"))')"
+reset_home
+PUT_SOURCE_KIND=path put_claude user 0.4.0 "$R1" "" /tmp/pack
+run_status --harness claude
+assert_eq "directory source: tracking and note" "other,true" "$(rj '.tracking,(.notes | join("|") | contains("/tmp/pack"))')"
+reset_home
+PUT_NO_MARKETPLACE=1 put_claude user 0.4.0 "$R1"
+run_status --harness claude
+assert_eq "no marketplace: tracking and note" "other,no marketplace record" "$(rj '.tracking,(.notes | join("|"))')"
+
+reset_home
+put_claude user 0.4.0 "$R1"
+put_claude project 0.4.0 "$R1"
+run_status --harness claude
+assert_eq "two scopes: rows" "2" "$(q '.installs | length')"
+assert_eq "two scopes: scopes" '["user"],["project"]' "$(q '.installs | map(.scopes | tojson) | join(",")')"
+assert_eq "user row" "true,2" "$(q '.installs[0] | [.will_update, (.update_commands | length)] | map(tostring) | join(",")')"
+assert_eq "project row" "false,0,scope not updated by this skill" "$(q '.installs[1] | [.will_update, (.update_commands | length), (.notes | join("|"))] | map(tostring) | join(",")')"
+
+reset_home
+put_claude user 0.4.0 "$CAP_BASE" "" "$CAP"
+UPDATE_REMOTE="$CAP" run_status_raw --harness claude
+assert_eq "cap: list capped, count true" "50,60,behind" "$(rj '(.commits|length),.commit_count,.state')"
+assert_eq "cap: oldest first" "c1,c50" "$(q '[.installs[0].commits[0].subject, .installs[0].commits[49].subject] | join(",")')"
+
+reset_home
+put_claude user 0.4.0 "$R1"
+UPDATE_REMOTE="$TMPROOT/nope" run_status_raw --harness claude
+assert_eq "unreachable remote: row" "unknown,false,null,null,[]" "$(rj '.state,.will_update,.target_sha,.target_version,(.update_commands|tojson)')"
+
+reset_home
+put_claude user 0.4.0 "$R1"
+BEFORE=$(find "$HOME" -type f -exec cksum {} + | sort | cksum)
+run_status --harness claude
+assert_eq "home unchanged" "$BEFORE" "$(find "$HOME" -type f -exec cksum {} + | sort | cksum)"
+
+echo "update-status.sh: us_source_is_pack and us_commands"
+lib() { ( unset UPDATE_REMOTE; UPDATE_STATUS_LIB=1; . "$SCRIPT"; "$@" ); }
+for s in git@github.com:scuba10steve/skills.git https://github.com/scuba10steve/skills https://GitHub.com/Scuba10Steve/skills/ ssh://git@github.com/scuba10steve/skills.git scuba10steve/skills; do
+    lib us_source_is_pack "$s"; assert_eq "pack: $s" "0" "$?"
+done
+for s in https://github.com/scuba10steve/skills-fork /tmp/pack ""; do
+    lib us_source_is_pack "$s"; assert_eq "not pack: $s" "1" "$?"
+done
+( UPDATE_REMOTE=/x/y; UPDATE_STATUS_LIB=1; . "$SCRIPT"; us_source_is_pack /x/y ); assert_eq "pack: UPDATE_REMOTE" "0" "$?"
+assert_eq "commands gemini" '["yes | gemini extensions update skills"]' "$(lib us_commands gemini)"
+assert_eq "commands codex" '["codex plugin marketplace upgrade scuba10steve"]' "$(lib us_commands codex)"
+assert_eq "commands duo" '["duo plugin marketplace update scuba10steve","duo plugin update skills@scuba10steve"]' "$(lib us_commands duo)"
 
 printf '\nTotal: %d pass, %d fail\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
