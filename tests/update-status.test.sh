@@ -589,6 +589,12 @@ reset_home; put_lock "rfr=$R1" "my skill=$R5"
 run_status --harness opencode
 assert_eq "folder unsafe name: no command" "false,[],true" "$(fr '.will_update,(.update_commands|tojson),(.notes|join("|")|contains("my skill"))')"
 
+for bad in -g --yes ..; do
+    reset_home; put_lock "rfr=$R1" "$bad=$R5"
+    run_status --harness opencode
+    assert_eq "folder unsafe name $bad: no command" "false,[],true" "$(fr '.will_update,(.update_commands|tojson),(.notes|join("|")|contains("'"$bad"'"))')"
+done
+
 reset_home; put_lock "rfr=$R1"
 jq '.skills = {}' "$HOME/.agents/.skill-lock.json" > "$TMPROOT/lock.tmp" && mv "$TMPROOT/lock.tmp" "$HOME/.agents/.skill-lock.json"
 run_status --harness opencode
@@ -625,9 +631,36 @@ for s in https://github.com/scuba10steve/skills-fork /tmp/pack ""; do
     lib us_source_is_pack "$s"; assert_eq "not pack: $s" "1" "$?"
 done
 ( UPDATE_REMOTE=/x/y; UPDATE_STATUS_LIB=1; . "$SCRIPT"; us_source_is_pack /x/y ); assert_eq "pack: UPDATE_REMOTE" "0" "$?"
+assert_eq "commands skills with no names" '[]' "$(lib us_commands skills)"
+assert_eq "commands skills with names" '["npx skills update -g -y a b"]' "$(lib us_commands skills "a b")"
 assert_eq "commands gemini" '["yes | gemini extensions update skills"]' "$(lib us_commands gemini)"
 assert_eq "commands codex" '["codex plugin marketplace upgrade scuba10steve"]' "$(lib us_commands codex)"
 assert_eq "commands duo" '["duo plugin marketplace update scuba10steve","duo plugin update skills@scuba10steve"]' "$(lib us_commands duo)"
+
+
+echo "update-status.sh: whole-document controls"
+reset_home; put_claude user 0.4.0 "$R1"; put_duo user 0.4.0 "$R1"; put_codex 0.5.0 "$R5"; put_gemini "$R1"; put_lock rfr="$R1" pr="$R1"
+snap() { (cd "$HOME" && { find . -type f -exec cksum {} + | sort; find . | sort; } | cksum); }
+before="$(snap)"
+run_status --harness duo
+assert_eq "five rows"            "5" "$(q '.installs | length')"
+assert_eq "one caller"           "duo" "$(q '[.installs[] | select(.caller) | .harness] | join(",")')"
+assert_eq "home untouched"       "$before" "$(snap)"
+assert_eq "no commands w/o will" "0" "$(q '[.installs[] | select(.will_update | not) | select(.update_commands != [])] | length')"
+assert_eq "commands when will"   "0" "$(q '[.installs[] | select(.will_update) | select(.update_commands == [])] | length')"
+assert_eq "no missing keys"      "0" "$(q '[.installs[] | select((has("harness") and has("method") and has("scopes") and has("caller") and has("version") and has("revision") and has("tracking") and has("ref") and has("gate") and has("target") and has("target_sha") and has("target_version") and has("state") and has("will_update") and has("preview") and has("commit_count") and has("commits") and has("update_commands") and has("manual") and has("notes")) | not)] | length')"
+assert_eq "no unnamed skills command" "0" "$(q '[.installs[].update_commands[] | select(test("^npx skills update -g -y *$"))] | length')"
+assert_eq "folder command named and safe" "1,0" "$(q '[.installs[] | select(.harness == "skills") | .update_commands[]] as $c | [($c | length), ($c | map(select(test("^npx skills update -g -y [A-Za-z0-9_][A-Za-z0-9._-]*( [A-Za-z0-9_][A-Za-z0-9._-]*)*$") | not)) | length)] | map(tostring) | join(",")')"
+UPDATE_REMOTE="$TMPROOT/nope" run_status_raw
+assert_eq "offline rows kept"    "5" "$(q '.installs | length')"
+assert_eq "offline all unknown"  "unknown" "$(q '[.installs[].state] | unique | join(",")')"
+assert_eq "offline no commands"  "0" "$(q '[.installs[] | select(.update_commands != [])] | length')"
+assert_eq "offline null targets" "0" "$(q '[.installs[] | select(.target_sha != null or .target_version != null)] | length')"
+assert_eq "offline no commits"   "0" "$(q '[.installs[] | select(.commits != [] or .commit_count != 0)] | length')"
+assert_eq "offline one error"    "1" "$(q '.errors | length')"
+assert_eq "offline home untouched" "$before" "$(snap)"
+run_status --harness cursor
+assert_eq "cursor marks nothing" "0" "$(q '[.installs[] | select(.caller)] | length')"
 
 printf '\nTotal: %d pass, %d fail\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

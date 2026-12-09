@@ -103,7 +103,7 @@ us_commands() {
         duo) set -- "duo plugin marketplace update scuba10steve" "duo plugin update skills@scuba10steve" ;;
         codex) set -- "codex plugin marketplace upgrade scuba10steve" ;;
         gemini) set -- "yes | gemini extensions update skills" ;;
-        skills) set -- "npx skills update -g -y $*" ;;
+        skills) if [[ -n "$*" ]]; then set -- "npx skills update -g -y $*"; else set --; fi ;;
         *) set -- ;;
     esac
     if (( $# )); then
@@ -480,7 +480,7 @@ us_classify() {
     if [[ "$method" == folder ]]; then
         skills_json=$(printf '%s' "$raw" | jq -c --argjson p "[$pend_idx]" '
             .skills | to_entries | map(.key as $i | .value | {name, commit, pending: ($p | index($i) != null)})') || skills_json="null"
-        bad_names=$(printf '%s' "$raw" | jq -r '[.skills[].name | select(test("\\A[A-Za-z0-9._-]+\\z") | not) | gsub("[\r\n]"; " ")] | join(", ")')
+        bad_names=$(printf '%s' "$raw" | jq -r '[.skills[].name | select(test("\\A[A-Za-z0-9_][A-Za-z0-9._-]*\\z") | not) | gsub("[\r\n]"; " ")] | join(", ")')
         if [[ -n "$bad_names" ]]; then
             wu=false
             notes="${notes}skill name not safe in a command: ${bad_names}"$'\n'
@@ -488,11 +488,19 @@ us_classify() {
     fi
     if [[ "$wu" == true ]]; then
         if [[ "$method" == folder ]]; then
-            names=$(printf '%s' "$skills_json" | jq -r '[.[] | select(.pending) | .name] | sort | join(" ")')
-            cmds=$(us_commands "$harness" "$names") || cmds="[]"
+            names=$(printf '%s' "$skills_json" | jq -r '[.[] | select(.pending) | .name] | sort | join(" ")') || names=""
+            if [[ -n "$names" ]]; then
+                cmds=$(us_commands "$harness" "$names") || cmds="[]"
+            else
+                wu=false
+                notes="${notes}no pending skill names could be read"$'\n'
+            fi
         else
             cmds=$(us_commands "$harness") || cmds="[]"
         fi
+    fi
+    if [[ "$wu" == true && "$cmds" == "[]" ]]; then
+        wu=false
     fi
     if [[ "$tracking" == pinned && "$state" == behind ]]; then
         manual="Pinned installs move only by re-pinning: remove the install and add it again at $US_TAG using the README pinned install form (not exercised in the lab)."
