@@ -506,6 +506,116 @@ run_status --harness gemini
 assert_eq "caller gemini" "true,false" "$(q '[(.installs[] | select(.harness=="gemini") | .caller), (.installs[] | select(.harness=="codex") | .caller)] | map(tostring) | join(",")')"
 assert_eq "both: checkouts untouched" "$BEFORE_C,$BEFORE_G" "$(sum_tree "$(codex_dir)"),$(sum_tree "$(gemini_dir)")"
 
+put_lock() {
+    local arg name rest sha ref src d="$HOME/.agents" entries="[]"
+    mkdir -p "$d"
+    for arg in "$@"; do
+        name="${arg%%=*}"; rest="${arg#*=}"
+        IFS=: read -r sha ref src <<< "$rest"
+        src="${src:-scuba10steve/skills}"
+        entries=$(jq -c --arg n "$name" --arg c "$sha" --arg r "$ref" --arg s "$src" --slurpfile t "$FIX/skill-lock.json" '
+            . + [$t[0].skills.rfr | .commit = $c | .skillPath = "skills/\($n)/SKILL.md" | .source = $s
+                 | .sourceUrl = (if $s == "scuba10steve/skills" then .sourceUrl else "https://github.com/\($s).git" end)
+                 | if $r != "" then .ref = $r else . end | {key: $n, value: .}]' <<< "$entries")
+    done
+    jq --argjson e "$entries" '.skills = ($e | from_entries)' "$FIX/skill-lock.json" > "$d/.skill-lock.json"
+}
+ZEROS=0000000000000000000000000000000000000000
+fr() { printf '%s' "$OUT" | jq -r ".installs[0] | [$1] | map(tostring) | join(\",\")"; }
+pending_names() { q '.installs[0].skills | map(select(.pending) | .name) | join(",")'; }
+
+echo "update-status.sh: skills lock folder row"
+reset_home; put_lock "rfr=$R5" "pr=$R5"
+run_status --harness opencode
+assert_eq "folder all current: identity" "1,skills,folder,folder,true,[\"user\"],null" "$(q '.installs | length'),$(fr '.harness,.method,.gate,.caller,(.scopes|tojson),.version')"
+assert_eq "folder all current: fields" "current,false,[],true,false" "$(fr '.state,.will_update,(.commits|tojson),(.skills|length == 2),.mixed')"
+assert_eq "folder all current: none pending" "" "$(pending_names)"
+assert_eq "folder all current: tracking" "default-branch,default-branch,$R5,null,$R5" "$(fr '.tracking,.target,.target_sha,.ref,.revision')"
+
+reset_home; put_lock "rfr=$R3" "pr=$R5"
+run_status --harness opencode
+assert_eq "folder mixed nothing pending" "current,false,[],true,$R3" "$(fr '.state,.will_update,(.commits|tojson),.mixed,.revision')"
+assert_eq "folder mixed: none pending" "" "$(pending_names)"
+
+reset_home; put_lock "rfr=$R1" "pr=$R5"
+run_status --harness opencode
+assert_eq "folder one pending: names" "rfr" "$(pending_names)"
+assert_eq "folder one pending: fields" "behind,true,commits,1,[\"npx skills update -g -y rfr\"]" "$(fr '.state,.will_update,.preview,.commit_count,(.update_commands|tojson)')"
+assert_eq "folder one pending: commits" "${R3:0:7}" "$(q '.installs[0].commits | map(.sha) | join(",")')"
+assert_eq "folder one pending: no unverified note" "0" "$(q '.installs[0].notes | map(select(contains("not yet verified"))) | length')"
+assert_eq "folder one pending: skill shape" "rfr,$R1,true" "$(q '.installs[0].skills[] | select(.name=="rfr") | [.name,.commit,.pending] | map(tostring) | join(",")')"
+assert_eq "folder one pending: skill keys" "commit,name,pending" "$(q '.installs[0].skills[0] | keys | join(",")')"
+
+reset_home; put_lock "rfr=$R1" "pr=$R1"
+run_status --harness opencode
+assert_eq "folder both pending: commits" "${R3:0:7},${R5:0:7}" "$(q '.installs[0].commits | map(.sha) | join(",")')"
+assert_eq "folder both pending: command" '["npx skills update -g -y pr rfr"]' "$(q '.installs[0].update_commands | tojson')"
+assert_eq "folder both pending: count" "2,true" "$(fr '.commit_count,.will_update')"
+assert_eq "folder no command is the unnamed form" "0" "$(q '[.installs[].update_commands[] | select(endswith("-y"))] | length')"
+
+reset_home; put_lock "rfr=$R1:v0.4.0" "pr=$R1:v0.4.0"
+run_status --harness opencode
+assert_eq "folder pinned: tracking" "pinned,$R4,v0.4.0" "$(fr '.tracking,.target_sha,.ref')"
+assert_eq "folder pinned: pending" "rfr" "$(pending_names)"
+assert_eq "folder pinned: no update, manual set" "false,[],true,behind" "$(fr '.will_update,(.update_commands|tojson),(.manual != null),.state')"
+
+reset_home; put_lock "rfr=$R1:v0.4.0" "pr=$R1"
+run_status --harness opencode
+assert_eq "folder refs disagree" "other,unknown,false,[]" "$(fr '.tracking,.state,.will_update,(.update_commands|tojson)')"
+
+reset_home; put_lock "rfr=$ZEROS"
+run_status --harness opencode
+assert_eq "folder commit missing" "unknown,false,[],true,null" "$(fr '.state,.will_update,(.commits|tojson),(.notes|join("|")|contains("rfr")),.revision')"
+
+reset_home; put_lock "rfr=$SIDE"
+run_status --harness opencode
+assert_eq "folder not an ancestor" "unknown,false,[],true" "$(fr '.state,.will_update,(.commits|tojson),(.notes|join("|")|contains("rfr"))')"
+
+reset_home; put_lock "extra=$R1::someone/other"
+run_status --harness opencode
+assert_eq "folder other source only: no row, no error" "0,0" "$(q '[(.installs | length), (.errors | length)] | map(tostring) | join(",")')"
+
+reset_home; put_lock "rfr=$R1" "extra=$R1::someone/other"
+run_status --harness opencode
+assert_eq "folder mixed sources" "rfr" "$(q '.installs[0].skills | map(.name) | join(",")')"
+
+reset_home; put_lock "rfr=$R1"
+run_status --harness kiro
+assert_eq "folder kiro: not caller" "false" "$(fr '.caller')"
+run_status
+assert_eq "folder no harness: not caller" "false" "$(fr '.caller')"
+
+reset_home; put_lock "rfr=$R1" "my skill=$R5"
+run_status --harness opencode
+assert_eq "folder unsafe name: no command" "false,[],true" "$(fr '.will_update,(.update_commands|tojson),(.notes|join("|")|contains("my skill"))')"
+
+reset_home; put_lock "rfr=$R1"
+jq '.skills = {}' "$HOME/.agents/.skill-lock.json" > "$TMPROOT/lock.tmp" && mv "$TMPROOT/lock.tmp" "$HOME/.agents/.skill-lock.json"
+run_status --harness opencode
+assert_eq "folder empty skills: no row, no error" "0,0" "$(q '[(.installs | length), (.errors | length)] | map(tostring) | join(",")')"
+
+reset_home; mkdir -p "$HOME/.agents"; printf '{"version":3}\n' > "$HOME/.agents/.skill-lock.json"
+run_status --harness opencode
+assert_eq "folder lock without skills: no row, no error" "0,0" "$(q '[(.installs | length), (.errors | length)] | map(tostring) | join(",")')"
+
+reset_home; mkdir -p "$HOME/.agents"; printf '{not json' > "$HOME/.agents/.skill-lock.json"
+run_status --harness opencode
+assert_eq "folder malformed: no row, one error naming file" "0,1,true" "$(q '[(.installs | length), (.errors | length), (.errors[0].text | contains(".skill-lock.json"))] | map(tostring) | join(",")')"
+
+reset_home; mkdir -p "$HOME/.agents"; printf '{"skills":[1]}\n' > "$HOME/.agents/.skill-lock.json"
+run_status --harness opencode
+assert_eq "folder wrong shape: no row, one error" "0,1" "$(q '[(.installs | length), (.errors | length)] | map(tostring) | join(",")')"
+
+reset_home; put_lock "rfr=$R1"
+BEFORE_L=$(cksum < "$HOME/.agents/.skill-lock.json")
+UPDATE_REMOTE="$TMPROOT/nope" run_status_raw --harness opencode
+assert_eq "folder remote unreachable" "unknown,false,$R1" "$(fr '.state,.will_update,.revision')"
+assert_eq "folder lock untouched" "$BEFORE_L" "$(cksum < "$HOME/.agents/.skill-lock.json")"
+
+reset_home; put_claude user 0.4.0 "$R1"; put_lock "rfr=$R1"
+run_status --harness claude
+assert_eq "claude and folder side by side" "2,claude:true,skills:false" "$(q '"\(.installs | length),\(.installs | map("\(.harness):\(.caller)") | join(","))"')"
+
 echo "update-status.sh: us_source_is_pack and us_commands"
 lib() { ( unset UPDATE_REMOTE; UPDATE_STATUS_LIB=1; . "$SCRIPT"; "$@" ); }
 for s in git@github.com:scuba10steve/skills.git https://github.com/scuba10steve/skills https://GitHub.com/Scuba10Steve/skills/ ssh://git@github.com/scuba10steve/skills.git scuba10steve/skills; do
