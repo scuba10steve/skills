@@ -692,6 +692,16 @@ jq 'del(.skills[].sourceUrl) | .skills[].source = "scuba10steve/skills"' "$HOME/
 run_status --harness opencode
 assert_eq "bare owner/repo source: fallback sentence, not a command" "behind,To move to v0.5.0, remove this install and add it again at that tag (see the README).,false" "$(fr '.state,.manual,.will_update')"
 
+BARE_FALLBACK="To move to v0.5.0, remove this install and add it again at that tag (see the README)."
+reset_home; put_claude user 0.4.0 "$R1" v0.4.0
+jq '.scuba10steve.source = {source: "github", repo: "scuba10steve/skills", ref: "v0.4.0"}' "$HOME/.claude/plugins/known_marketplaces.json" > "$TMPROOT/mk.tmp" && mv "$TMPROOT/mk.tmp" "$HOME/.claude/plugins/known_marketplaces.json"
+run_status --harness claude
+assert_eq "claude github/repo source: fallback sentence, no command" "pinned,behind,$BARE_FALLBACK,false,[]" "$(rj '.tracking,.state,.manual,.will_update,(.update_commands|tojson)')"
+reset_home; put_codex 0.4.0 "$R1" v0.4.0
+sed -i.bak 's|^source = .*|source = "scuba10steve/skills"|' "$HOME/.codex/config.toml"
+run_status --harness codex
+assert_eq "codex bare owner/repo source: fallback sentence, no command" "pinned,behind,$BARE_FALLBACK,false,[]" "$(rj '.tracking,.state,.manual,.will_update,(.update_commands|tojson)')"
+
 reset_home; put_claude user 0.4.0 "$R1" v0.4.0 "$TMPROOT/nope"
 UPDATE_REMOTE="$TMPROOT/nope" run_status_raw --harness claude
 assert_eq "offline pinned: row" "other,unknown,false,[],null" "$(rj '.tracking,.state,.will_update,(.update_commands|tojson),.manual')"

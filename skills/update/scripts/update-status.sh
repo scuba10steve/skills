@@ -387,7 +387,7 @@ us_folder_state() {
 us_repin_text() {
     local harness="$1" source="$2" tag="$3" cmds
     if ! printf '%s' "$source" | jq -Rse 'test("\\A[A-Za-z0-9._~:/@+-]+\\z")' >/dev/null 2>&1 ||
-        { [[ "$harness" == skills ]] && [[ "$source" != *://* && "$source" != /* && "$source" != git@* ]]; }; then
+        [[ "$source" != *://* && "$source" != /* && "$source" != git@* ]]; then
         printf 'To move to %s, remove this install and add it again at that tag (see the README).' "$tag"
         return 0
     fi
