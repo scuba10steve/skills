@@ -20,6 +20,7 @@ A set of agent skills for working with pull requests, code review, research and 
 | `open-reviews` | Show the PRs/MRs waiting on your review across GitHub and GitLab. |
 | `open-prs` | List open PRs/MRs for the current repo, grouped by label. |
 | `open-issues` | List open issues for the current repo, grouped by label. |
+| `update` | Preview what a pack update would bring in for each install on this machine, then update on a yes. |
 | `rfr` | Draft an "RFR: <link>" message in Slack, or copy it to the clipboard for Microsoft Teams. |
 
 ## Install
@@ -35,6 +36,12 @@ Each skill folder is self-contained, so you can copy just one into a skills dire
 
 For a local checkout, use `claude --plugin-dir <path>`. Manifests: `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`.
 
+To pin to a release tag:
+
+```
+/plugin marketplace add https://github.com/scuba10steve/skills.git#<tag>
+```
+
 ### Codex CLI
 
 ```
@@ -43,13 +50,19 @@ codex plugin marketplace add scuba10steve/skills
 
 Then enable `skills@scuba10steve`. Marketplace: `.agents/plugins/marketplace.json`. Codex prefers the root `plugin.json` (portable Agent Plugins format); `.codex-plugin/plugin.json` is the compatibility layout and is also shipped.
 
+To pin to a release tag:
+
+```
+codex plugin marketplace add https://github.com/scuba10steve/skills.git --ref <tag>
+```
+
 ### Cursor
 
-Install through the Customize panel. For local development, place the repo in `~/.cursor/plugins/local/`. Manifest: `.cursor-plugin/plugin.json`.
+Install through the Customize panel. For local development, place the repo in `~/.cursor/plugins/local/`. Manifest: `.cursor-plugin/plugin.json`. No pinned form is known for Cursor.
 
 ### Kiro (IDE and CLI v3)
 
-Install as a Power from the marketplace or a GitHub URL (Agent Plugins format). Manifest: root `plugin.json`, which has no `skills` field; Kiro finds the fixed `skills/` directory. Plain skills can also be copied to `.kiro/skills/` or `~/.kiro/skills/`. `kiro-cli powers install <catalog-name|local-path>` installs a Power from a catalog name or local path; `--help` lists no URL form (as of 2.32.0). `npx skills add scuba10steve/skills -g -a kiro-cli` installs to `~/.kiro/skills/`. A custom Kiro agent must list `skill://~/.kiro/skills/**/SKILL.md` in its `resources` to load global skills.
+Install as a Power from the marketplace or a GitHub URL (Agent Plugins format). Manifest: root `plugin.json`, which has no `skills` field; Kiro finds the fixed `skills/` directory. Plain skills can also be copied to `.kiro/skills/` or `~/.kiro/skills/`. `kiro-cli powers install <catalog-name|local-path>` installs a Power from a catalog name or local path; `--help` lists no URL form (as of 2.32.0). `npx skills add scuba10steve/skills -g -a kiro-cli` installs to `~/.kiro/skills/`. A custom Kiro agent must list `skill://~/.kiro/skills/**/SKILL.md` in its `resources` to load global skills. No pinned form is known for Kiro: `powers install` takes a catalog name or local path.
 
 ### GitLab Duo CLI
 
@@ -59,6 +72,12 @@ duo plugin install skills@scuba10steve
 ```
 
 Duo reads the root `plugin.json` (and legacy `.claude-plugin/plugin.json`), and uses `.claude-plugin/marketplace.json` as its marketplace file. Alternatively copy the skills to `skills/` or `.agents/skills/` in a project, or `~/.gitlab/duo/skills/` (GitLab 18.10+, CLI 8.73+). Whether bundled scripts can be executed is not documented.
+
+To pin to a release tag:
+
+```
+duo plugin marketplace add https://github.com/scuba10steve/skills.git#<tag>
+```
 
 ### OpenCode
 
@@ -72,6 +91,12 @@ gemini extensions install https://github.com/scuba10steve/skills
 
 Manifest: `gemini-extension.json`; skills in `skills/` are discovered automatically.
 
+To pin to a release tag:
+
+```
+gemini extensions install https://github.com/scuba10steve/skills --ref <tag>
+```
+
 ### Any other harness
 
 ```
@@ -79,6 +104,28 @@ npx skills add scuba10steve/skills -g -a <agent…>
 ```
 
 Or copy the folders in `skills/` into your harness's skills directory.
+
+To pin to a release tag:
+
+```
+npx skills add https://github.com/scuba10steve/skills.git#<tag> -g -a <agent…>
+```
+
+## Updating
+
+Run `/update`: it previews what a pack update would bring in for each install on this machine and updates on a yes.
+
+- A pinned install records the tag, and no update command moves it. To move to a newer release, remove the install and add it again at the newer tag.
+- Claude Code and GitLab Duo CLI take an update only when the manifest `version` changed.
+- Codex and Gemini CLI take any new commit.
+- `npx skills update` without skill names also updates skills from other sources in the lock; `/update` names the skills.
+- Plain-folder installs are updated skill by skill, only for skills whose folder changed.
+
+## Releasing
+
+- Bump `version` in all six manifests in the release PR.
+- After the merge, tag the merge commit `v<version>` and push the tag.
+- Without the bump, Claude Code and GitLab Duo CLI users receive nothing.
 
 ## Requirements
 
