@@ -156,7 +156,7 @@ us_target_version() {
 }
 
 us_commit_list() {
-    git -C "$US_GIT" log --reverse --format='%H%x00%s%x00' "$1" -- 2>/dev/null |
+    git -C "$US_GIT" log -z --reverse --format='%H%x00%s' "$1" -- 2>/dev/null |
         jq -Rsc '[split("\u0000")[:-1] | . as $p | range(0; length; 2) | {sha: ($p[.] | .[0:7]), subject: $p[. + 1]}] | .[:50]'
 }
 

@@ -179,6 +179,8 @@ claude_case "unpinned behind, version changed" user 0.4.0 "$R1"
 assert_eq "ub: tracking and target" "default-branch,default-branch,$R5,0.5.0" "$(rj '.tracking,.target,.target_sha,.target_version')"
 assert_eq "ub: state" "behind,true,commits,4,null" "$(rj '.state,.will_update,.preview,.commit_count,.manual')"
 assert_eq "ub: first commit sha" "${R2:0:7}" "$(q '.installs[0].commits[0].sha')"
+assert_eq "ub: every sha is 7 clean hex" "true" "$(q '.installs[0].commits | all(.sha | test("^[0-9a-f]{7}$"))')"
+assert_eq "ub: shas are R2..R5 in order" "${R2:0:7},${R3:0:7},${R4:0:7},${R5:0:7}" "$(q '.installs[0].commits | map(.sha) | join(",")')"
 EXPECT_SUBJECT=$(printf 'docs: "quoted" \\ back\ttab \303\274n\303\257')
 assert_eq "ub: subject byte for byte" "$EXPECT_SUBJECT" "$(q '.installs[0].commits[0].subject')"
 assert_eq "ub: commit list" "4" "$(q '.installs[0].commits | length')"
@@ -276,6 +278,7 @@ reset_home
 put_claude user 0.4.0 "$CAP_BASE" "" "$CAP"
 UPDATE_REMOTE="$CAP" run_status_raw --harness claude
 assert_eq "cap: list capped, count true" "50,60,behind" "$(rj '(.commits|length),.commit_count,.state')"
+assert_eq "cap: every sha is 7 clean hex" "true" "$(q '.installs[0].commits | all(.sha | test("^[0-9a-f]{7}$"))')"
 assert_eq "cap: oldest first" "c1,c50" "$(q '[.installs[0].commits[0].subject, .installs[0].commits[49].subject] | join(",")')"
 
 reset_home
