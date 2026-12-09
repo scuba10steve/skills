@@ -375,6 +375,137 @@ run_status --harness duo
 assert_eq "duo malformed: no rows" "0" "$(q '.installs | length')"
 assert_eq "duo malformed: one error naming file" "1,true" "$(duo_err_names_file)"
 
+clone_at() {
+    local dest="$1" sha="$2"
+    mkdir -p "$(dirname "$dest")"
+    g clone -q "$REMOTE" "$dest" && g -C "$dest" checkout -q --detach "$sha"
+}
+
+put_codex() {
+    local version="$1" sha="$2" ref="${3:-}" d="$HOME/.codex"
+    mkdir -p "$d"
+    clone_at "$d/plugins/cache/scuba10steve/skills/$version" "$sha"
+    sed "s|SOURCE|$REMOTE|" "$FIX/codex-config.toml" > "$d/config.toml"
+    if [[ -n "$ref" ]]; then
+        sed "s|^source = .*|&\\
+ref = \"$ref\"|" "$d/config.toml" > "$d/tmp.toml" && mv "$d/tmp.toml" "$d/config.toml"
+    fi
+}
+
+put_gemini() {
+    local sha="$1" ref="${2:-}" d="$HOME/.gemini/extensions/skills"
+    clone_at "$d" "$sha"
+    jq --arg s "$REMOTE" --arg r "$ref" '.source = $s | if $r != "" then .ref = $r else . end' \
+        "$FIX/gemini-extension-install.json" > "$d/.gemini-extension-install.json"
+}
+
+sum_tree() { find "$1" -type f -exec cksum {} + | sort | cksum; ls -laR "$1" | cksum; }
+codex_dir() { printf '%s' "$HOME/.codex/plugins/cache/scuba10steve/skills"; }
+gemini_dir() { printf '%s' "$HOME/.gemini/extensions/skills"; }
+
+echo "update-status.sh: Codex and Gemini readers"
+reset_home
+put_codex 0.4.0 "$R4"
+BEFORE_C=$(sum_tree "$(codex_dir)")
+run_status --harness codex
+assert_eq "codex ub: one row" "1" "$(q '.installs | length')"
+assert_eq "codex ub: identity" "codex,plugin,commit,true" "$(rj '.harness,.method,.gate,.caller')"
+assert_eq "codex ub: fields" "default-branch,0.4.0,$R4,behind,true,1" "$(rj '.tracking,.version,.revision,.state,.will_update,.commit_count')"
+assert_eq "codex ub: commands" '["codex plugin marketplace upgrade scuba10steve"]' "$(q '.installs[0].update_commands' | jq -c .)"
+assert_eq "codex ub: checkout untouched" "$BEFORE_C" "$(sum_tree "$(codex_dir)")"
+
+reset_home
+put_codex 0.4.0 "$R1" v0.4.0
+BEFORE_C=$(sum_tree "$(codex_dir)")
+run_status --harness codex
+assert_eq "codex pinned: fields" "pinned,v0.4.0,false,[]" "$(rj '.tracking,.ref,.will_update,(.update_commands|tojson)')"
+assert_eq "codex pinned: manual set" "string" "$(q '.installs[0].manual | type')"
+assert_eq "codex pinned: checkout untouched" "$BEFORE_C" "$(sum_tree "$(codex_dir)")"
+
+reset_home
+put_codex 0.5.0 "$R5"
+BEFORE_C=$(sum_tree "$(codex_dir)")
+run_status --harness codex
+assert_eq "codex current: fields" "current,false,[]" "$(rj '.state,.will_update,(.update_commands|tojson)')"
+assert_eq "codex current: checkout untouched" "$BEFORE_C" "$(sum_tree "$(codex_dir)")"
+
+reset_home
+put_codex 0.5.0 "$R5"
+{ printf '[marketplaces.other]\nsource = "x"\nref = "x"\n\n'; cat "$HOME/.codex/config.toml"; printf '\n[plugins.later]\nref = "y"\n'; } > "$HOME/.codex/tmp.toml"
+mv "$HOME/.codex/tmp.toml" "$HOME/.codex/config.toml"
+run_status --harness codex
+assert_eq "codex other and later tables' ref ignored" "default-branch,null" "$(rj '.tracking,.ref')"
+
+reset_home
+put_codex 0.5.0 "$R5"
+printf '[marketplaces.scuba10steve]\nsource_type = "git"\nsource   =   "%s"\n' "$REMOTE" > "$HOME/.codex/config.toml"
+run_status --harness codex
+assert_eq "codex spaces around =" "default-branch,current" "$(rj '.tracking,.state')"
+
+reset_home
+put_codex 0.5.0 "$R5"
+printf 'model = "x"\n' > "$HOME/.codex/config.toml"
+run_status --harness codex
+assert_eq "codex no table" "other,no marketplace record" "$(rj '.tracking,(.notes | join("|"))')"
+rm -f "$HOME/.codex/config.toml"
+run_status --harness codex
+assert_eq "codex no config file" "1,other,0" "$(q '[(.installs | length), .installs[0].tracking, (.errors | length)] | map(tostring) | join(",")')"
+
+reset_home
+put_codex 0.9.0 "$R1"
+clone_at "$HOME/.codex/plugins/cache/scuba10steve/skills/0.10.0" "$R5"
+run_status --harness codex
+assert_eq "codex highest version dir" "1,0.10.0,$R5" "$(q '[(.installs | length), .installs[0].version, .installs[0].revision] | map(tostring) | join(",")')"
+
+reset_home
+put_codex 0.4.0 "$R1"
+rm -rf "$(codex_dir)/0.4.0/.git"
+run_status --harness codex
+assert_eq "codex checkout without HEAD" "null,unknown,false,0" "$(rj '.revision,.state,.will_update,(.errors|length)')"
+
+reset_home
+mkdir -p "$(codex_dir)"
+run_status --harness codex
+assert_eq "codex cache without version dir: no row, no error" "0,0" "$(q '[(.installs | length), (.errors | length)] | map(tostring) | join(",")')"
+
+reset_home
+put_gemini "$R1"
+printf '{"name":"skills","version":"%s"}\n' "$(g -C "$(gemini_dir)" show HEAD:plugin.json | jq -r .version)" > "$(gemini_dir)/gemini-extension.json"
+BEFORE_G=$(sum_tree "$(gemini_dir)")
+run_status --harness gemini
+assert_eq "gemini ub: one row" "1" "$(q '.installs | length')"
+assert_eq "gemini ub: identity" "gemini,extension,commit,true" "$(rj '.harness,.method,.gate,.caller')"
+assert_eq "gemini ub: fields" "default-branch,behind,true,0.4.0,$R1" "$(rj '.tracking,.state,.will_update,.version,.revision')"
+assert_eq "gemini command" 'yes | gemini extensions update skills' "$(q '.installs[] | select(.harness=="gemini") | .update_commands[0]')"
+assert_eq "gemini one command" "1" "$(q '.installs[] | select(.harness=="gemini") | .update_commands | length')"
+assert_eq "gemini ub: checkout untouched" "$BEFORE_G" "$(sum_tree "$(gemini_dir)")"
+
+reset_home
+put_gemini "$R1"
+run_status --harness gemini
+assert_eq "gemini no gemini-extension.json: version null" "null,behind" "$(rj '.version,.state')"
+
+reset_home
+put_gemini "$R1" v0.4.0
+BEFORE_G=$(sum_tree "$(gemini_dir)")
+run_status --harness gemini
+assert_eq "gemini pinned: fields" "pinned,v0.4.0,false,[]" "$(rj '.tracking,.ref,.will_update,(.update_commands|tojson)')"
+assert_eq "gemini pinned: checkout untouched" "$BEFORE_G" "$(sum_tree "$(gemini_dir)")"
+
+reset_home
+put_gemini "$R1"
+printf '{not json' > "$(gemini_dir)/.gemini-extension-install.json"
+run_status --harness gemini
+assert_eq "gemini malformed: no row, one error naming file" "0,1,true" "$(q '[(.installs | length), (.errors | length), (.errors[0].text | contains(".gemini-extension-install.json"))] | map(tostring) | join(",")')"
+
+reset_home
+put_codex 0.4.0 "$R4"
+put_gemini "$R1"
+BEFORE_C=$(sum_tree "$(codex_dir)"); BEFORE_G=$(sum_tree "$(gemini_dir)")
+run_status --harness gemini
+assert_eq "caller gemini" "true,false" "$(q '[(.installs[] | select(.harness=="gemini") | .caller), (.installs[] | select(.harness=="codex") | .caller)] | map(tostring) | join(",")')"
+assert_eq "both: checkouts untouched" "$BEFORE_C,$BEFORE_G" "$(sum_tree "$(codex_dir)"),$(sum_tree "$(gemini_dir)")"
+
 echo "update-status.sh: us_source_is_pack and us_commands"
 lib() { ( unset UPDATE_REMOTE; UPDATE_STATUS_LIB=1; . "$SCRIPT"; "$@" ); }
 for s in git@github.com:scuba10steve/skills.git https://github.com/scuba10steve/skills https://GitHub.com/Scuba10Steve/skills/ ssh://git@github.com/scuba10steve/skills.git scuba10steve/skills; do

@@ -184,6 +184,74 @@ us_read_duo() {
     [[ -z "$rows" ]] || printf '%s\n' "$rows"
 }
 
+us_checkout_head() {
+    [[ -e "$1/.git" ]] || return 0
+    GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-parse HEAD 2>/dev/null || true
+}
+
+us_toml_marketplace() {
+    awk '
+        /^\[/ { intable = ($0 ~ /^\[marketplaces\."?scuba10steve"?\][ \t]*(#.*)?$/); if (intable) print "T"; next }
+        intable {
+            line = $0
+            for (k = 1; k <= 2; k++) {
+                key = (k == 1) ? "source" : "ref"
+                if (line ~ "^[ \t]*" key "[ \t]*=") {
+                    v = line
+                    sub(/^[^=]*=[ \t]*/, "", v)
+                    sub(/^"/, "", v)
+                    sub(/".*$/, "", v)
+                    print ((k == 1) ? "S" : "R") v
+                }
+            }
+        }' "$1"
+}
+
+us_read_codex() {
+    local base="$HOME/.codex/plugins/cache/scuba10steve/skills" cfg="$HOME/.codex/config.toml"
+    local dir name version revision="" line has_source=false source="" ref=""
+    local names=""
+    for dir in "$base"/*/; do
+        [[ -d "$dir" ]] || continue
+        name=$(basename "$dir")
+        names="${names}${name}"$'\n'
+    done
+    [[ -n "$names" ]] || return 0
+    version=$(printf '%s' "$names" | jq -Rnr '[inputs | select(. != "")] | sort_by(split(".") | map(tonumber? // 0)) | last')
+    revision=$(us_checkout_head "$base/$version")
+    if [[ -f "$cfg" ]]; then
+        while IFS= read -r line; do
+            case "$line" in
+                T) has_source=true ;;
+                S*) source="${line#S}" ;;
+                R*) ref="${line#R}" ;;
+            esac
+        done < <(us_toml_marketplace "$cfg")
+    fi
+    jq -nc --arg v "$version" --arg rev "$revision" --arg ref "$ref" --arg src "$source" --argjson hs "$has_source" '
+        def nn: if . == "" then null else . end;
+        {harness: "codex", method: "plugin", scopes: ["user"], version: $v, revision: ($rev | nn),
+         ref: ($ref | nn), source: ($src | nn), has_source: $hs, mixed: false}'
+}
+
+us_read_gemini() {
+    local dir="$HOME/.gemini/extensions/skills" rec version revision
+    rec="$dir/.gemini-extension-install.json"
+    [[ -f "$rec" ]] || return 0
+    if ! jq -e 'type == "object"' "$rec" >/dev/null 2>&1; then
+        us_err "cannot parse $rec"
+        return 0
+    fi
+    revision=$(us_checkout_head "$dir")
+    version=$(jq -r '(.version // empty) | strings' "$dir/gemini-extension.json" 2>/dev/null) || version=""
+    jq -c --arg v "$version" --arg rev "$revision" '
+        def nn: if . == "" then null else . end;
+        {harness: "gemini", method: "extension", scopes: ["user"], version: ($v | nn),
+         revision: ($rev | nn), ref: ((.ref // null) | if type == "string" then nn else null end),
+         source: ((.source // null) | if type == "string" then nn else null end),
+         has_source: ((.source | type) == "string"), mixed: false}' "$rec"
+}
+
 us_target_version() {
     git -C "$US_GIT" show "$1:plugin.json" 2>/dev/null | jq -r '(.version // empty) | strings' 2>/dev/null
 }
@@ -360,6 +428,8 @@ us_main() {
     us_remote_init
     us_run_reader us_read_claude
     us_run_reader us_read_duo
+    us_run_reader us_read_codex
+    us_run_reader us_read_gemini
     us_emit
 }
 

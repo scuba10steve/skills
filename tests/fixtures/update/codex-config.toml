@@ -1,0 +1,8 @@
+model = "fixture-model"
+
+[marketplaces.scuba10steve]
+source_type = "git"
+source = "SOURCE"
+
+[plugins."skills@scuba10steve"]
+enabled = true
