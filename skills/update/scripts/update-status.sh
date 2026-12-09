@@ -151,6 +151,49 @@ us_read_claude() {
     [[ -z "$rows" ]] || printf '%s\n' "$rows"
 }
 
+us_read_duo() {
+    local plug="$HOME/.gitlab/duo/installed_plugins.json"
+    local mk="$HOME/.gitlab/duo/known_marketplaces.json"
+    local key="skills@scuba10steve" msrc="null" rows
+    [[ -f "$plug" ]] || return 0
+    if ! jq -e . "$plug" >/dev/null 2>&1; then
+        us_err "cannot parse $plug"
+        return 0
+    fi
+    if ! jq -e --arg k "$key" '
+        (.plugins | type) == "object" and
+        (.plugins[$k] as $e | $e == null or
+          (($e | type) == "array" and all($e[]; (.scope | type) == "string" and (.version | type) == "string")))' \
+        "$plug" >/dev/null 2>&1; then
+        us_err "unexpected shape in $plug"
+        return 0
+    fi
+    if [[ -f "$mk" ]]; then
+        if jq -e . "$mk" >/dev/null 2>&1; then
+            msrc=$(jq -c '.scuba10steve.source // null' "$mk" 2>/dev/null) || msrc="null"
+            [[ -n "$msrc" ]] || msrc="null"
+        else
+            us_err "cannot parse $mk"
+        fi
+    fi
+    rows=$(jq -c --arg k "$key" --argjson m "$msrc" '
+        (.plugins[$k] // []) as $e |
+        if ($e | length) == 0 then empty else
+          ($e | sort_by(.version | split(".") | map(tonumber? // 0)) | .[0]) as $lo |
+          {harness: "duo", method: "plugin", scopes: [$e[].scope], version: $lo.version,
+           revision: ($lo.installedRevision // null),
+           ref: ($m | if type == "object" then (.ref // null) else null end),
+           source: ($m | if type == "object" then (.url // .repo // .path // null)
+                         elif type == "string" then . else null end),
+           has_source: ($m != null),
+           mixed: ((($e | map(.version) | unique | length) > 1) or (($e | map(.installedRevision) | unique | length) > 1))}
+        end' "$plug" 2>/dev/null) || {
+        us_err "cannot read installs from $plug"
+        return 0
+    }
+    [[ -z "$rows" ]] || printf '%s\n' "$rows"
+}
+
 us_target_version() {
     git -C "$US_GIT" show "$1:plugin.json" 2>/dev/null | jq -r '(.version // empty) | strings' 2>/dev/null
 }
@@ -326,6 +369,7 @@ us_main() {
     export GIT_TERMINAL_PROMPT=0
     us_remote_init
     us_run_reader us_read_claude
+    us_run_reader us_read_duo
     us_emit
 }
 

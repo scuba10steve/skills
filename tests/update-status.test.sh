@@ -292,6 +292,89 @@ BEFORE=$(find "$HOME" -type f -exec cksum {} + | sort | cksum)
 run_status --harness claude
 assert_eq "home unchanged" "$BEFORE" "$(find "$HOME" -type f -exec cksum {} + | sort | cksum)"
 
+put_duo() {
+    local scopes="$1" version="$2" rev="$3" ref="${4:-}" src="${5:-$REMOTE}" d="$HOME/.gitlab/duo" key="skills@scuba10steve" sc
+    mkdir -p "$d"
+    jq --arg k "$key" '.plugins[$k] = []' "$FIX/duo-installed_plugins.json" > "$d/installed_plugins.json"
+    for sc in $(printf '%s' "$scopes" | tr ',' ' '); do
+        jq --arg k "$key" --arg s "$sc" --arg v "$version" --arg r "$rev" --slurpfile t "$FIX/duo-installed_plugins.json" '
+            .plugins[$k] += [$t[0].plugins[$k][0] | .scope = $s | .version = $v | .installedRevision = (if $r == "null" then null else $r end)]' \
+            "$d/installed_plugins.json" > "$d/tmp.json" && mv "$d/tmp.json" "$d/installed_plugins.json"
+    done
+    if [[ -z "${PUT_NO_MARKETPLACE:-}" ]]; then
+        jq --arg ref "$ref" --arg src "$src" '
+            .scuba10steve.source.url = $src
+            | if $ref != "" then .scuba10steve.source.ref = $ref else . end' \
+            "$FIX/duo-known_marketplaces.json" > "$d/known_marketplaces.json"
+    fi
+}
+duo_case() {
+    local label="$1"; shift
+    reset_home
+    put_duo "$@"
+    run_status --harness duo
+    assert_eq "$label: one row" "1" "$(q '.installs | length')"
+    assert_eq "$label: identity" "duo,plugin,version,true" "$(rj '.harness,.method,.gate,.caller')"
+}
+duo_err_names_file() { q '[(.errors | length), (.errors[0].text | contains("installed_plugins.json"))] | map(tostring) | join(",")'; }
+
+echo "update-status.sh: Duo reader"
+duo_case "duo unpinned behind" user 0.4.0 "$R1"
+assert_eq "duo ub: fields" "default-branch,behind,true,commits,[\"user\"],false" "$(rj '.tracking,.state,.will_update,.preview,(.scopes|tojson),(.mixed // false)')"
+assert_eq "duo ub: commands" '["duo plugin marketplace update scuba10steve","duo plugin update skills@scuba10steve"]' "$(q '.installs[0].update_commands' | jq -c .)"
+
+duo_case "duo two scopes" user,project 0.4.0 "$R1"
+assert_eq "duo scopes: fields" '["user","project"],true,false' "$(rj '(.scopes|tojson),.will_update,(.mixed // false)')"
+
+duo_case "duo no revision, version differs" user 0.4.0 null
+assert_eq "duo norev: fields" "null,unknown,true,version-only,[],0.5.0" "$(rj '.revision,.state,.will_update,.preview,(.commits|tojson),.target_version')"
+assert_eq "duo norev: note" "revision not recorded" "$(q '.installs[0].notes | join("|")')"
+
+duo_case "duo no revision, version equal" user 0.5.0 null
+assert_eq "duo norev equal: fields" "unknown,false,none" "$(rj '.state,.will_update,.preview')"
+
+duo_case "duo pinned" user 0.4.0 "$R1" v0.4.0
+assert_eq "duo pinned: fields" "pinned,false" "$(rj '.tracking,.will_update')"
+
+reset_home
+put_duo user 0.4.0 "$R1"
+jq --arg r4 "$R4" '.plugins["skills@scuba10steve"] += [(.plugins["skills@scuba10steve"][0] | .scope = "project" | .version = "0.5.0" | .installedRevision = $r4)]' \
+    "$HOME/.gitlab/duo/installed_plugins.json" > "$HOME/.gitlab/duo/tmp.json" && mv "$HOME/.gitlab/duo/tmp.json" "$HOME/.gitlab/duo/installed_plugins.json"
+run_status --harness duo
+assert_eq "duo disagree: one row, lowest version" "1,0.4.0,$R1,true" "$(q '[(.installs | length), .installs[0].version, .installs[0].revision, .installs[0].mixed] | map(tostring) | join(",")')"
+reset_home
+put_duo user 0.9.0 "$R1"
+jq --arg r4 "$R4" '.plugins["skills@scuba10steve"] += [(.plugins["skills@scuba10steve"][0] | .scope = "project" | .version = "0.10.0" | .installedRevision = $r4)]' \
+    "$HOME/.gitlab/duo/installed_plugins.json" > "$HOME/.gitlab/duo/tmp.json" && mv "$HOME/.gitlab/duo/tmp.json" "$HOME/.gitlab/duo/installed_plugins.json"
+run_status --harness duo
+assert_eq "duo disagree: 0.9.0 is lower than 0.10.0" "0.9.0,true" "$(rj '.version,.mixed')"
+
+UNREAD="$TMPROOT/fixtures/unreadable"
+mkdir -p "$UNREAD"
+(
+    cd "$UNREAD" || exit 1
+    g init -q -b main .
+    write_manifest 0.4.0; g add -A; g commit -q -m "base"
+    g rev-parse HEAD > "$TMPROOT/unread-base"
+    g rm -q plugin.json; g commit -q -m "drop manifest"
+) || { echo "fixture build failed" >&2; exit 1; }
+reset_home
+put_duo user 0.4.0 "$(cat "$TMPROOT/unread-base")" "" "$UNREAD"
+UPDATE_REMOTE="$UNREAD" run_status_raw --harness duo
+assert_eq "duo unreadable manifest: fields" "null,behind,false,1" "$(rj '.target_version,.state,.will_update,(.notes | length)')"
+
+reset_home
+PUT_NO_MARKETPLACE=1 put_duo user 0.4.0 "$R1"
+run_status --harness duo
+assert_eq "duo no marketplace: tracking and note" "other,no marketplace record" "$(rj '.tracking,(.notes | join("|"))')"
+printf '{"plugins":{"skills@scuba10steve":[]}}\n' > "$HOME/.gitlab/duo/installed_plugins.json"
+run_status --harness duo
+assert_eq "duo empty entry: no rows, no errors" "0,0" "$(q '[(.installs | length), (.errors | length)] | map(tostring) | join(",")')"
+printf '{not json' > "$HOME/.gitlab/duo/installed_plugins.json"
+run_status --harness duo
+assert_eq "duo malformed: no rows" "0" "$(q '.installs | length')"
+assert_eq "duo malformed: one error naming file" "1,true" "$(duo_err_names_file)"
+
 echo "update-status.sh: us_source_is_pack and us_commands"
 lib() { ( unset UPDATE_REMOTE; UPDATE_STATUS_LIB=1; . "$SCRIPT"; "$@" ); }
 for s in git@github.com:scuba10steve/skills.git https://github.com/scuba10steve/skills https://GitHub.com/Scuba10Steve/skills/ ssh://git@github.com/scuba10steve/skills.git scuba10steve/skills; do
