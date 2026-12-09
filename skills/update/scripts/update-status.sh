@@ -270,7 +270,7 @@ us_commit_list_of() {
 }
 
 us_read_folder() {
-    local lock="$HOME/.agents/.skill-lock.json" idx="" i=0 s u pick="" cs c d revision="" full ok all_ok=1 mixed=false
+    local lock="$HOME/.agents/.skill-lock.json" idx="" i=0 s u pick="" pick_s="" cs c d revision="" full ok all_ok=1 mixed=false
     local -a fulls=()
     [[ -f "$lock" ]] || return 0
     if ! jq -e . "$lock" >/dev/null 2>&1; then
@@ -282,18 +282,20 @@ us_read_folder() {
         return 0
     fi
     while IFS=$'\001' read -r s u; do
-        if us_source_is_pack "$s"; then
-            [[ -n "$pick" ]] || pick="$s"
-            idx="${idx:+$idx,}$i"
-        elif us_source_is_pack "$u"; then
+        if us_source_is_pack "$u"; then
             [[ -n "$pick" ]] || pick="$u"
+            idx="${idx:+$idx,}$i"
+        elif us_source_is_pack "$s"; then
+            [[ -n "$pick_s" ]] || pick_s="$s"
             idx="${idx:+$idx,}$i"
         fi
         i=$((i + 1))
     done < <(jq -r '(.skills // {}) | to_entries[] |
         [(.value | if type == "object" then ((.source | strings) // "") else "" end),
-         (.value | if type == "object" then ((.sourceUrl | strings) // "") else "" end)] | join("\u0001")' "$lock" 2>/dev/null)
+         (.value | if type == "object" then ((.sourceUrl | strings) // "") else "" end)] |
+        map(gsub("[\r\n\u0001]"; " ")) | join("\u0001")' "$lock" 2>/dev/null)
     [[ -n "$idx" ]] || return 0
+    [[ -n "$pick" ]] || pick="$pick_s"
     cs=$(jq -r --argjson idx "[$idx]" '(.skills // {} | to_entries) as $a |
         [$idx[] as $i | $a[$i].value.commit | if type == "string" then . else "" end] | unique | .[]' "$lock" 2>/dev/null) || cs=""
     [[ "$(printf '%s\n' "$cs" | grep -c .)" -gt 1 ]] && mixed=true
@@ -384,7 +386,8 @@ us_folder_state() {
 
 us_repin_text() {
     local harness="$1" source="$2" tag="$3" cmds
-    if ! printf '%s' "$source" | jq -Rse 'test("\\A[A-Za-z0-9._~:/@+-]+\\z")' >/dev/null 2>&1; then
+    if ! printf '%s' "$source" | jq -Rse 'test("\\A[A-Za-z0-9._~:/@+-]+\\z")' >/dev/null 2>&1 ||
+        { [[ "$harness" == skills ]] && [[ "$source" != *://* && "$source" != /* && "$source" != git@* ]]; }; then
         printf 'To move to %s, remove this install and add it again at that tag (see the README).' "$tag"
         return 0
     fi
@@ -401,7 +404,7 @@ us_repin_text() {
             printf 'To move to %s, remove this install and add it again at that tag (see the README).' "$tag"
             return 0 ;;
     esac
-    printf 'To move to %s, run: %s' "$tag" "$cmds"
+    printf 'To move to %s, run: %s If a step fails, re-run the install form from the README.' "$tag" "$cmds"
 }
 
 us_classify() {
@@ -436,7 +439,9 @@ us_classify() {
         notes="${notes}skills disagree on ref"$'\n'
     elif [[ -z "$ref" ]]; then
         tracking=default-branch
-    elif [[ -n "$US_GIT" && "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+    elif [[ -z "$US_GIT" ]]; then
+        notes="${notes}remote unreachable; ref $ref not checked"$'\n'
+    elif [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
         git -C "$US_GIT" rev-parse --verify -q "refs/tags/$ref^{commit}" >/dev/null 2>&1; then
         tracking=pinned
     else
@@ -543,7 +548,7 @@ us_classify() {
           state: $state, will_update: $wu, preview: $preview,
           commit_count: $count, commits: $commits, update_commands: $cmds,
           manual: ($manual | nn), notes: ($notes | split("\n") | map(select(. != "")))}
-        + (if $r.mixed == true or $r.method == "folder" then {mixed: ($r.mixed == true)} else {} end)
+        + {mixed: ($r.mixed == true)}
         + (if $skills != null then {skills: $skills} else {} end)'
 }
 
@@ -580,6 +585,7 @@ us_emit() {
 
 us_main() {
     local h ok
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
     while (( $# )); do
         case "$1" in
             --harness)
@@ -594,7 +600,7 @@ us_main() {
     done
     command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; return 2; }
     command -v git >/dev/null 2>&1 || { echo "git is required" >&2; return 2; }
-    US_SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/update-status.XXXXXX") || { echo "cannot create scratch directory" >&2; return 2; }
+    US_SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/update-status.XXXXXX") || { echo "cannot create scratch directory" >&2; return 1; }
     trap us_cleanup EXIT
     export GIT_TERMINAL_PROMPT=0
     us_remote_init

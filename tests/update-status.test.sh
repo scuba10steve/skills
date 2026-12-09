@@ -639,6 +639,7 @@ assert_eq "commands duo" '["duo plugin marketplace update scuba10steve","duo plu
 
 
 echo "update-status.sh: re-pin commands in manual"
+RP=" If a step fails, re-run the install form from the README."
 repin_case() {
     local label="$1" expected="$2"
     assert_eq "$label: manual" "$expected" "$(q '.installs[0].manual')"
@@ -646,20 +647,20 @@ repin_case() {
 }
 reset_home; put_claude user 0.4.0 "$R1" v0.4.0
 run_status --harness claude
-repin_case "repin claude" "To move to v0.5.0, run: claude plugin uninstall skills@scuba10steve && claude plugin marketplace remove scuba10steve && claude plugin marketplace add $REMOTE#v0.5.0 && claude plugin install skills@scuba10steve"
+repin_case "repin claude" "To move to v0.5.0, run: claude plugin uninstall skills@scuba10steve && claude plugin marketplace remove scuba10steve && claude plugin marketplace add $REMOTE#v0.5.0 && claude plugin install skills@scuba10steve$RP"
 reset_home; put_duo user 0.4.0 "$R1" v0.4.0
 run_status --harness duo
-repin_case "repin duo" "To move to v0.5.0, run: duo plugin uninstall skills@scuba10steve && duo plugin marketplace remove scuba10steve && duo plugin marketplace add $REMOTE#v0.5.0 && duo plugin install skills@scuba10steve"
-DUO_REPIN="To move to v0.5.0, run: duo plugin uninstall skills@scuba10steve && duo plugin marketplace remove scuba10steve && duo plugin marketplace add $REMOTE#v0.5.0 && duo plugin install skills@scuba10steve"
+repin_case "repin duo" "To move to v0.5.0, run: duo plugin uninstall skills@scuba10steve && duo plugin marketplace remove scuba10steve && duo plugin marketplace add $REMOTE#v0.5.0 && duo plugin install skills@scuba10steve$RP"
+DUO_REPIN="To move to v0.5.0, run: duo plugin uninstall skills@scuba10steve && duo plugin marketplace remove scuba10steve && duo plugin marketplace add $REMOTE#v0.5.0 && duo plugin install skills@scuba10steve$RP"
 reset_home; put_codex 0.4.0 "$R1" v0.4.0
 run_status --harness codex
-repin_case "repin codex" "To move to v0.5.0, run: codex plugin remove skills@scuba10steve && codex plugin marketplace remove scuba10steve && codex plugin marketplace add $REMOTE --ref v0.5.0 && codex plugin add skills@scuba10steve"
+repin_case "repin codex" "To move to v0.5.0, run: codex plugin remove skills@scuba10steve && codex plugin marketplace remove scuba10steve && codex plugin marketplace add $REMOTE --ref v0.5.0 && codex plugin add skills@scuba10steve$RP"
 reset_home; put_gemini "$R1" v0.4.0
 run_status --harness gemini
-repin_case "repin gemini" "To move to v0.5.0, run: gemini extensions uninstall skills && gemini extensions install $REMOTE --ref v0.5.0"
+repin_case "repin gemini" "To move to v0.5.0, run: gemini extensions uninstall skills && gemini extensions install $REMOTE --ref v0.5.0$RP"
 reset_home; put_lock "rfr=$R1:v0.4.0" "pr=$R1:v0.4.0"
 run_status --harness opencode
-repin_case "repin folder" "To move to v0.5.0, run: npx skills add scuba10steve/skills#v0.5.0 -g -a <agent…>"
+repin_case "repin folder" "To move to v0.5.0, run: npx skills add https://github.com/scuba10steve/skills.git#v0.5.0 -g -a <agent…>$RP"
 
 duo_case "repin duo null revision, version differs" user 0.4.0 null v0.4.0
 assert_eq "repin duo norev differs: fields" "unknown,false,[]" "$(rj '.state,.will_update,(.update_commands|tojson)')"
@@ -674,7 +675,7 @@ assert_eq "repin pinned current: manual null" "current,null" "$(rj '.state,.manu
 US_URL="https://example.invalid/some_org/skills_pack.git"
 reset_home; put_claude user 0.4.0 "$R1" v0.4.0 "$US_URL"
 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$REMOTE.insteadOf" GIT_CONFIG_VALUE_0="$US_URL" UPDATE_REMOTE="$US_URL" run_status_raw --harness claude
-assert_eq "underscore source: full command sentence" "To move to v0.5.0, run: claude plugin uninstall skills@scuba10steve && claude plugin marketplace remove scuba10steve && claude plugin marketplace add $US_URL#v0.5.0 && claude plugin install skills@scuba10steve" "$(q '.installs[0].manual')"
+assert_eq "underscore source: full command sentence" "To move to v0.5.0, run: claude plugin uninstall skills@scuba10steve && claude plugin marketplace remove scuba10steve && claude plugin marketplace add $US_URL#v0.5.0 && claude plugin install skills@scuba10steve$RP" "$(q '.installs[0].manual')"
 
 UNSAFE_SPACE="$TMPROOT/fixtures/pa ck"; UNSAFE_SEMI="$TMPROOT/fixtures/pa;ck"
 cp -R "$REMOTE" "$UNSAFE_SPACE"; cp -R "$REMOTE" "$UNSAFE_SEMI"
@@ -683,6 +684,61 @@ for U in "$UNSAFE_SPACE" "$UNSAFE_SEMI"; do
     UPDATE_REMOTE="$U" run_status_raw --harness claude
     assert_eq "unsafe source: fallback only" "behind,To move to v0.5.0, remove this install and add it again at that tag (see the README).,false" "$(rj '.state,.manual,.will_update')"
 done
+
+echo "update-status.sh: final-review fixes"
+
+reset_home; put_lock "rfr=$R1:v0.4.0" "pr=$R1:v0.4.0"
+jq 'del(.skills[].sourceUrl) | .skills[].source = "scuba10steve/skills"' "$HOME/.agents/.skill-lock.json" > "$TMPROOT/lock.tmp" && mv "$TMPROOT/lock.tmp" "$HOME/.agents/.skill-lock.json"
+run_status --harness opencode
+assert_eq "bare owner/repo source: fallback sentence, not a command" "behind,To move to v0.5.0, remove this install and add it again at that tag (see the README).,false" "$(fr '.state,.manual,.will_update')"
+
+reset_home; put_claude user 0.4.0 "$R1" v0.4.0 "$TMPROOT/nope"
+UPDATE_REMOTE="$TMPROOT/nope" run_status_raw --harness claude
+assert_eq "offline pinned: row" "other,unknown,false,[],null" "$(rj '.tracking,.state,.will_update,(.update_commands|tojson),.manual')"
+assert_eq "offline pinned: only note" "remote unreachable; ref v0.4.0 not checked" "$(q '.installs[0].notes | join("|")')"
+assert_eq "offline pinned: no invalid-pin note" "0" "$(q '[.installs[0].notes[] | select(contains("is not a release tag"))] | length')"
+
+AHEADREM="$TMPROOT/fixtures/ahead"
+g clone -q "$REMOTE" "$AHEADREM"
+g -C "$AHEADREM" checkout -q main
+g -C "$AHEADREM" checkout -q -b later
+echo later > "$AHEADREM/later.txt"; g -C "$AHEADREM" add -A; g -C "$AHEADREM" commit -q -m "only in the install"
+g -C "$AHEADREM" checkout -q main
+AHEAD_SHA=$(g -C "$AHEADREM" rev-parse later)
+reset_home; put_claude user 0.9.0 "$AHEAD_SHA" "" "$AHEADREM"
+UPDATE_REMOTE="$AHEADREM" run_status_raw --harness claude
+assert_eq "unpinned ahead: fields" "default-branch,0.5.0,ahead,false,[]" "$(rj '.tracking,.target_version,.state,.will_update,(.update_commands|tojson)')"
+
+reset_home; g init -q "$HOME"; g -C "$HOME" commit -q --allow-empty -m home
+put_codex 0.4.0 "$R1"
+rm -rf "$(codex_dir)/0.4.0/.git"
+run_status --harness codex
+assert_eq "codex checkout without .git inside a parent repo: revision null" "null" "$(rj '.revision')"
+reset_home; g init -q "$HOME"; g -C "$HOME" commit -q --allow-empty -m home
+put_gemini "$R1"
+rm -rf "$(gemini_dir)/.git"
+run_status --harness gemini
+assert_eq "gemini checkout without .git inside a parent repo: revision null" "null" "$(rj '.revision')"
+
+EMPTYREM="$TMPROOT/fixtures/empty.git"
+g init -q --bare "$EMPTYREM"
+reset_home
+UPDATE_REMOTE="$EMPTYREM" run_status_raw
+assert_eq "empty remote: unreachable, one error" "0,unreachable,1,true" "$RC,$(q '.remote.status'),$(q '.errors | length'),$(q '.errors[0].text | contains("default branch")')"
+
+reset_home; put_lock "rfr=$R1"
+jq '.skills = ({aaa: (.skills.rfr | .source = "x\nscuba10steve/skills" | .sourceUrl = "")} + .skills)' "$HOME/.agents/.skill-lock.json" > "$TMPROOT/lock.tmp" && mv "$TMPROOT/lock.tmp" "$HOME/.agents/.skill-lock.json"
+run_status --harness opencode
+assert_eq "newline in a source does not shift the index" "1,rfr" "$(q '.installs | length'),$(q '.installs[0].skills | map(.name) | join(",")')"
+
+reset_home; put_claude user 0.4.0 "$R1"
+run_status --harness claude
+BASE_DOC="$OUT"
+GIT_DIR=/nonexistent GIT_WORK_TREE=/nonexistent GIT_INDEX_FILE=/nonexistent UPDATE_REMOTE="$REMOTE" run_status_raw --harness claude
+assert_eq "inherited GIT_DIR does not change the document" "$BASE_DOC" "$OUT"
+
+TMPDIR="$TMPROOT/does/not/exist" bash "$SCRIPT" >"$TMPROOT/mk.out" 2>"$TMPROOT/mk.err"; MK_RC=$?
+assert_eq "mktemp failure: exit 1, message on stderr, no document" "1,true,0" "$MK_RC,$([[ -s "$TMPROOT/mk.err" ]] && echo true || echo false),$(wc -c < "$TMPROOT/mk.out" | tr -d ' ')"
 
 echo "update-status.sh: whole-document controls"
 reset_home; put_claude user 0.4.0 "$R1"; put_duo user 0.4.0 "$R1"; put_codex 0.5.0 "$R5"; put_gemini "$R1"; put_lock rfr="$R1" pr="$R1"
@@ -694,7 +750,7 @@ assert_eq "one caller"           "duo" "$(q '[.installs[] | select(.caller) | .h
 assert_eq "home untouched"       "$before" "$(snap)"
 assert_eq "no commands w/o will" "0" "$(q '[.installs[] | select(.will_update | not) | select(.update_commands != [])] | length')"
 assert_eq "commands when will"   "0" "$(q '[.installs[] | select(.will_update) | select(.update_commands == [])] | length')"
-assert_eq "no missing keys"      "0" "$(q '[.installs[] | select((has("harness") and has("method") and has("scopes") and has("caller") and has("version") and has("revision") and has("tracking") and has("ref") and has("gate") and has("target") and has("target_sha") and has("target_version") and has("state") and has("will_update") and has("preview") and has("commit_count") and has("commits") and has("update_commands") and has("manual") and has("notes")) | not)] | length')"
+assert_eq "no missing keys"      "0" "$(q '[.installs[] | select((has("harness") and has("method") and has("scopes") and has("caller") and has("version") and has("revision") and has("tracking") and has("ref") and has("gate") and has("target") and has("target_sha") and has("target_version") and has("state") and has("will_update") and has("preview") and has("commit_count") and has("commits") and has("update_commands") and has("manual") and has("notes") and has("mixed")) | not)] | length')"
 assert_eq "no unnamed skills command" "0" "$(q '[.installs[].update_commands[] | select(test("^npx skills update -g -y *$"))] | length')"
 assert_eq "folder command named and safe" "1,0" "$(q '[.installs[] | select(.harness == "skills") | .update_commands[]] as $c | [($c | length), ($c | map(select(test("^npx skills update -g -y [A-Za-z0-9_][A-Za-z0-9._-]*( [A-Za-z0-9_][A-Za-z0-9._-]*)*$") | not)) | length)] | map(tostring) | join(",")')"
 UPDATE_REMOTE="$TMPROOT/nope" run_status_raw
