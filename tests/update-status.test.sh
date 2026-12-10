@@ -477,7 +477,7 @@ run_status --harness gemini
 assert_eq "gemini ub: one row" "1" "$(q '.installs | length')"
 assert_eq "gemini ub: identity" "gemini,extension,commit,true" "$(rj '.harness,.method,.gate,.caller')"
 assert_eq "gemini ub: fields" "default-branch,behind,true,0.4.0,$R1" "$(rj '.tracking,.state,.will_update,.version,.revision')"
-assert_eq "gemini command" 'yes | gemini extensions update skills' "$(q '.installs[] | select(.harness=="gemini") | .update_commands[0]')"
+assert_eq "gemini command" 'echo y | gemini extensions update skills' "$(q '.installs[] | select(.harness=="gemini") | .update_commands[0]')"
 assert_eq "gemini one command" "1" "$(q '.installs[] | select(.harness=="gemini") | .update_commands | length')"
 assert_eq "gemini ub: checkout untouched" "$BEFORE_G" "$(sum_tree "$(gemini_dir)")"
 
@@ -643,12 +643,12 @@ done
 ( UPDATE_REMOTE=/x/y; UPDATE_STATUS_LIB=1; . "$SCRIPT"; us_source_is_pack /x/y ); assert_eq "pack: UPDATE_REMOTE" "0" "$?"
 assert_eq "commands skills with no names" '[]' "$(lib us_commands skills)"
 assert_eq "commands skills with names" '["npx skills update -g -y a b"]' "$(lib us_commands skills "a b")"
-assert_eq "commands gemini" '["yes | gemini extensions update skills"]' "$(lib us_commands gemini)"
+assert_eq "commands gemini" '["echo y | gemini extensions update skills"]' "$(lib us_commands gemini)"
 assert_eq "commands codex" '["codex plugin marketplace upgrade scuba10steve"]' "$(lib us_commands codex)"
 assert_eq "commands duo" '["duo plugin marketplace update scuba10steve","duo plugin update skills@scuba10steve"]' "$(lib us_commands duo)"
 
 echo "update-status.sh: re-pin commands in manual"
-RP=" If a step fails, re-run the install form from the README."
+RP=" If a step fails, re-run the install form from https://github.com/scuba10steve/skills#install."
 repin_case() {
     local label="$1" expected="$2"
     assert_eq "$label: manual" "$expected" "$(q '.installs[0].manual')"
@@ -691,7 +691,7 @@ cp -R "$REMOTE" "$UNSAFE_SPACE"; cp -R "$REMOTE" "$UNSAFE_SEMI"
 for U in "$UNSAFE_SPACE" "$UNSAFE_SEMI"; do
     reset_home; put_claude user 0.4.0 "$R1" v0.4.0 "$U"
     UPDATE_REMOTE="$U" run_status_raw --harness claude
-    assert_eq "unsafe source: fallback only" "behind,To move to v0.5.0, remove this install and add it again at that tag (see the README).,false" "$(rj '.state,.manual,.will_update')"
+    assert_eq "unsafe source: fallback only" "behind,To move to v0.5.0, remove this install and add it again at that tag (see https://github.com/scuba10steve/skills#install).,false" "$(rj '.state,.manual,.will_update')"
 done
 
 echo "update-status.sh: final-review fixes"
@@ -699,9 +699,9 @@ echo "update-status.sh: final-review fixes"
 reset_home; put_lock "rfr=$R1:v0.4.0" "pr=$R1:v0.4.0"
 jq 'del(.skills[].sourceUrl) | .skills[].source = "scuba10steve/skills"' "$HOME/.agents/.skill-lock.json" > "$TMPROOT/lock.tmp" && mv "$TMPROOT/lock.tmp" "$HOME/.agents/.skill-lock.json"
 run_status --harness opencode
-assert_eq "bare owner/repo source: fallback sentence, not a command" "behind,To move to v0.5.0, remove this install and add it again at that tag (see the README).,false" "$(fr '.state,.manual,.will_update')"
+assert_eq "bare owner/repo source: fallback sentence, not a command" "behind,To move to v0.5.0, remove this install and add it again at that tag (see https://github.com/scuba10steve/skills#install).,false" "$(fr '.state,.manual,.will_update')"
 
-BARE_FALLBACK="To move to v0.5.0, remove this install and add it again at that tag (see the README)."
+BARE_FALLBACK="To move to v0.5.0, remove this install and add it again at that tag (see https://github.com/scuba10steve/skills#install)."
 reset_home; put_claude user 0.4.0 "$R1" v0.4.0
 jq '.scuba10steve.source = {source: "github", repo: "scuba10steve/skills", ref: "v0.4.0"}' "$HOME/.claude/plugins/known_marketplaces.json" > "$TMPROOT/mk.tmp" && mv "$TMPROOT/mk.tmp" "$HOME/.claude/plugins/known_marketplaces.json"
 run_status --harness claude
@@ -783,6 +783,8 @@ run_status --harness cursor
 assert_eq "cursor marks nothing" "0" "$(q '[.installs[] | select(.caller)] | length')"
 
 assert_eq "no 'not exercised' in the script" "0" "$(grep -c 'not exercised' "$SCRIPT")"
+assert_eq "no bare README pointer in script" "0" "$(grep -c 'the README' "$SCRIPT")"
+assert_eq "no emitted command begins with yes |" "0" "$(for h in claude duo codex gemini skills; do lib us_commands "$h" "a b"; done | grep -c '"yes |')"
 
 printf '\nTotal: %d pass, %d fail\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

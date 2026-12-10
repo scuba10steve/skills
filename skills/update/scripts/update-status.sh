@@ -100,7 +100,7 @@ us_commands() {
         claude) set -- "claude plugin marketplace update scuba10steve" "claude plugin update skills@scuba10steve --scope user" ;;
         duo) set -- "duo plugin marketplace update scuba10steve" "duo plugin update skills@scuba10steve" ;;
         codex) set -- "codex plugin marketplace upgrade scuba10steve" ;;
-        gemini) set -- "yes | gemini extensions update skills" ;;
+        gemini) set -- "echo y | gemini extensions update skills" ;;
         skills) if [[ -n "$names" ]]; then set -- "npx skills update -g -y $names"; else set --; fi ;;
         *) set -- ;;
     esac
@@ -381,9 +381,9 @@ us_repin_text() {
         esac
     fi
     if [[ -n "$cmds" ]]; then
-        printf 'To move to %s, run: %s If a step fails, re-run the install form from the README.' "$tag" "$cmds"
+        printf 'To move to %s, run: %s If a step fails, re-run the install form from https://github.com/scuba10steve/skills#install.' "$tag" "$cmds"
     else
-        printf 'To move to %s, remove this install and add it again at that tag (see the README).' "$tag"
+        printf 'To move to %s, remove this install and add it again at that tag (see https://github.com/scuba10steve/skills#install).' "$tag"
     fi
 }
 
