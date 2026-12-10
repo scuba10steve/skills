@@ -281,7 +281,7 @@ us_read_folder() {
         us_err "unexpected shape in $lock"
         return 0
     fi
-    while IFS=$'\001' read -r s u; do
+    while IFS=$'\037' read -r s u; do
         if us_source_is_pack "$u"; then
             [[ -n "$pick" ]] || pick="$u"
             idx="${idx:+$idx,}$i"
@@ -293,7 +293,7 @@ us_read_folder() {
     done < <(jq -r '(.skills // {}) | to_entries[] |
         [(.value | if type == "object" then ((.source | strings) // "") else "" end),
          (.value | if type == "object" then ((.sourceUrl | strings) // "") else "" end)] |
-        map(gsub("[\r\n\u0001]"; " ")) | join("\u0001")' "$lock" 2>/dev/null)
+        map(gsub("[\r\n\u0001\u001f]"; " ")) | join("\u001f")' "$lock" 2>/dev/null)
     [[ -n "$idx" ]] || return 0
     [[ -n "$pick" ]] || pick="$pick_s"
     cs=$(jq -r --argjson idx "[$idx]" '(.skills // {} | to_entries) as $a |

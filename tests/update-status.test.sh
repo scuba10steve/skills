@@ -30,7 +30,7 @@ reset_home() { rm -rf "$HOME"; mkdir -p "$HOME"; }
 OUT="" RC=0
 run_status_raw() {
     rm -rf "$TMPDIR"; mkdir -p "$TMPDIR"
-    OUT=$(bash "$SCRIPT" "$@" 2>/dev/null); RC=$?
+    OUT=$("$BASH" "$SCRIPT" "$@" 2>/dev/null); RC=$?
 }
 run_status() { UPDATE_REMOTE="$REMOTE" run_status_raw "$@"; }
 q() { printf '%s' "$OUT" | jq -r "$1"; }
@@ -133,10 +133,10 @@ assert_eq "unreachable exit"  "0" "$RC"
 assert_eq "unreachable"       "unreachable" "$(q '.remote.status')"
 assert_eq "unreachable nulls" "null,null,null,null" "$(q '[.remote.latest_tag,.remote.latest_tag_sha,.remote.default_branch,.remote.default_sha] | map(tostring) | join(",")')"
 assert_eq "unreachable error" "1" "$(q '.errors | length')"
-assert_eq "bad flag"          "1" "$(bash "$SCRIPT" --nope >/dev/null 2>&1; echo $?)"
-assert_eq "bad harness"       "1" "$(bash "$SCRIPT" --harness emacs >/dev/null 2>&1; echo $?)"
-assert_eq "good harness"      "0" "$(UPDATE_REMOTE="$REMOTE" bash "$SCRIPT" --harness opencode >/dev/null 2>&1; echo $?)"
-assert_eq "help"              "0" "$(bash "$SCRIPT" --help >/dev/null 2>&1; echo $?)"
+assert_eq "bad flag"          "1" "$("$BASH" "$SCRIPT" --nope >/dev/null 2>&1; echo $?)"
+assert_eq "bad harness"       "1" "$("$BASH" "$SCRIPT" --harness emacs >/dev/null 2>&1; echo $?)"
+assert_eq "good harness"      "0" "$(UPDATE_REMOTE="$REMOTE" "$BASH" "$SCRIPT" --harness opencode >/dev/null 2>&1; echo $?)"
+assert_eq "help"              "0" "$("$BASH" "$SCRIPT" --help >/dev/null 2>&1; echo $?)"
 assert_eq "no jq"             "2" "$(PATH="$NOJQ" /bin/bash "$SCRIPT" >/dev/null 2>&1; echo $?)"
 assert_eq "no git"            "2" "$(PATH="$NOGIT" /bin/bash "$SCRIPT" >/dev/null 2>&1; echo $?)"
 run_status
@@ -747,7 +747,7 @@ BASE_DOC="$OUT"
 GIT_DIR=/nonexistent GIT_WORK_TREE=/nonexistent GIT_INDEX_FILE=/nonexistent UPDATE_REMOTE="$REMOTE" run_status_raw --harness claude
 assert_eq "inherited GIT_DIR does not change the document" "$BASE_DOC" "$OUT"
 
-TMPDIR="$TMPROOT/does/not/exist" bash "$SCRIPT" >"$TMPROOT/mk.out" 2>"$TMPROOT/mk.err"; MK_RC=$?
+TMPDIR="$TMPROOT/does/not/exist" "$BASH" "$SCRIPT" >"$TMPROOT/mk.out" 2>"$TMPROOT/mk.err"; MK_RC=$?
 assert_eq "mktemp failure: exit 1, message on stderr, no document" "1,true,0" "$MK_RC,$([[ -s "$TMPROOT/mk.err" ]] && echo true || echo false),$(wc -c < "$TMPROOT/mk.out" | tr -d ' ')"
 
 echo "update-status.sh: whole-document controls"
