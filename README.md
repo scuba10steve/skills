@@ -117,7 +117,7 @@ Run `/update`: it previews what a pack update would bring in for each install on
 
 - A pinned install records the tag, and no update command moves it. To move to a newer release, remove the install and add it again at the newer tag.
 - Claude Code and GitLab Duo CLI take an update only when the manifest `version` changed.
-- Codex and Gemini CLI take any new commit.
+- An unpinned Codex or Gemini CLI install takes any new commit.
 - `npx skills update` without skill names also updates skills from other sources in the lock; `/update` names the skills.
 - Plain-folder installs are updated skill by skill, only for skills whose folder changed.
 

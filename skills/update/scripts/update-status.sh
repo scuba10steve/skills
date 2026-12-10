@@ -5,7 +5,8 @@ if [[ -z "${UPDATE_STATUS_LIB:-}" ]]; then set -euo pipefail; fi
 
 US_REPO="scuba10steve/skills"
 US_DEFAULT_REMOTE="https://github.com/scuba10steve/skills.git"
-US_HARNESSES="claude codex gemini duo kiro cursor opencode"
+US_SEP=$'\037'
+US_JQ_NN='def nn: if . == null or . == "" then null else . end;'
 
 US_SCRATCH=""
 US_GIT=""
@@ -43,7 +44,7 @@ us_err() {
 }
 
 us_remote_init() {
-    local remote="${UPDATE_REMOTE:-$US_DEFAULT_REMOTE}" dir clone_err tags t
+    local remote="${UPDATE_REMOTE:-$US_DEFAULT_REMOTE}" dir clone_err tag
     US_GIT=""; US_TAG=""; US_TAG_SHA=""; US_BRANCH=""; US_HEAD_SHA=""
     dir="$US_SCRATCH/remote.git"
     clone_err="$US_SCRATCH/clone.err"
@@ -59,11 +60,10 @@ us_remote_init() {
         return 0
     fi
     US_GIT="$dir"
-    tags=$(git -C "$dir" tag -l 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1) || tags=""
-    t="$tags"
-    if [[ -n "$t" ]]; then
-        US_TAG="$t"
-        US_TAG_SHA=$(git -C "$dir" rev-parse --verify -q "$t^{commit}" 2>/dev/null) || US_TAG_SHA=""
+    tag=$(git -C "$dir" tag -l 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1) || tag=""
+    if [[ -n "$tag" ]]; then
+        US_TAG="$tag"
+        US_TAG_SHA=$(git -C "$dir" rev-parse --verify -q "$tag^{commit}" 2>/dev/null) || US_TAG_SHA=""
     fi
     return 0
 }
@@ -72,8 +72,7 @@ us_remote_json() {
     local status=ok
     [[ -n "$US_GIT" ]] || status=unreachable
     jq -nc --arg status "$status" --arg tag "$US_TAG" --arg tag_sha "$US_TAG_SHA" \
-        --arg branch "$US_BRANCH" --arg sha "$US_HEAD_SHA" '
-        def nn: if . == "" then null else . end;
+        --arg branch "$US_BRANCH" --arg sha "$US_HEAD_SHA" "$US_JQ_NN"'
         {status: $status, latest_tag: ($tag | nn), latest_tag_sha: ($tag_sha | nn),
          default_branch: ($branch | nn), default_sha: ($sha | nn)}'
 }
@@ -96,14 +95,13 @@ us_source_is_pack() {
 }
 
 us_commands() {
-    local harness="$1" IFS=' '
-    shift
+    local harness="$1" names="${2:-}"
     case "$harness" in
         claude) set -- "claude plugin marketplace update scuba10steve" "claude plugin update skills@scuba10steve --scope user" ;;
         duo) set -- "duo plugin marketplace update scuba10steve" "duo plugin update skills@scuba10steve" ;;
         codex) set -- "codex plugin marketplace upgrade scuba10steve" ;;
         gemini) set -- "yes | gemini extensions update skills" ;;
-        skills) if [[ -n "$*" ]]; then set -- "npx skills update -g -y $*"; else set --; fi ;;
+        skills) if [[ -n "$names" ]]; then set -- "npx skills update -g -y $names"; else set --; fi ;;
         *) set -- ;;
     esac
     if (( $# )); then
@@ -153,24 +151,26 @@ us_load_installs() {
     return 0
 }
 
-us_read_claude() {
-    local plug="$HOME/.claude/plugins/installed_plugins.json" rows
-    us_load_installs "$plug" "$HOME/.claude/plugins/known_marketplaces.json" || return 0
-    rows=$(jq -c --arg k "$US_PLUGIN_KEY" --argjson m "$US_MSRC" "$US_JQ_SOURCE"'
-        (.plugins[$k] // [])[] |
-        {harness: "claude", method: "plugin", scopes: [.scope], version: .version,
-         revision: (.gitCommitSha // null), ref: mref, source: msource,
-         has_source: ($m != null), mixed: false}' "$plug" 2>/dev/null) || {
+us_read_plugin() {
+    local plug="$1" mk="$2" rows
+    us_load_installs "$plug" "$mk" || return 0
+    rows=$(jq -c --arg k "$US_PLUGIN_KEY" --argjson m "$US_MSRC" "$US_JQ_SOURCE$3" "$plug" 2>/dev/null) || {
         us_err "cannot read installs from $plug"
         return 0
     }
     [[ -z "$rows" ]] || printf '%s\n' "$rows"
 }
 
+us_read_claude() {
+    us_read_plugin "$HOME/.claude/plugins/installed_plugins.json" "$HOME/.claude/plugins/known_marketplaces.json" '
+        (.plugins[$k] // [])[] |
+        {harness: "claude", method: "plugin", scopes: [.scope], version: .version,
+         revision: (.gitCommitSha // null), ref: mref, source: msource,
+         has_source: ($m != null), mixed: false}'
+}
+
 us_read_duo() {
-    local plug="$HOME/.gitlab/duo/installed_plugins.json" rows
-    us_load_installs "$plug" "$HOME/.gitlab/duo/known_marketplaces.json" || return 0
-    rows=$(jq -c --arg k "$US_PLUGIN_KEY" --argjson m "$US_MSRC" "$US_JQ_SOURCE"'
+    us_read_plugin "$HOME/.gitlab/duo/installed_plugins.json" "$HOME/.gitlab/duo/known_marketplaces.json" '
         (.plugins[$k] // []) as $e |
         if ($e | length) == 0 then empty else
           ($e | sort_by(.version | split(".") | map(tonumber? // 0)) | .[0]) as $lo |
@@ -178,11 +178,7 @@ us_read_duo() {
            revision: ($lo.installedRevision // null), ref: mref, source: msource,
            has_source: ($m != null),
            mixed: ((($e | map(.version) | unique | length) > 1) or (($e | map(.installedRevision) | unique | length) > 1))}
-        end' "$plug" 2>/dev/null) || {
-        us_err "cannot read installs from $plug"
-        return 0
-    }
-    [[ -z "$rows" ]] || printf '%s\n' "$rows"
+        end'
 }
 
 us_checkout_head() {
@@ -229,8 +225,7 @@ us_read_codex() {
             esac
         done < <(us_toml_marketplace "$cfg")
     fi
-    jq -nc --arg v "$version" --arg rev "$revision" --arg ref "$ref" --arg src "$source" --argjson hs "$has_source" '
-        def nn: if . == "" then null else . end;
+    jq -nc --arg v "$version" --arg rev "$revision" --arg ref "$ref" --arg src "$source" --argjson hs "$has_source" "$US_JQ_NN"'
         {harness: "codex", method: "plugin", scopes: ["user"], version: $v, revision: ($rev | nn),
          ref: ($ref | nn), source: ($src | nn), has_source: $hs, mixed: false}'
 }
@@ -245,8 +240,7 @@ us_read_gemini() {
     fi
     revision=$(us_checkout_head "$dir")
     version=$(jq -r '(.version // empty) | strings' "$dir/gemini-extension.json" 2>/dev/null) || version=""
-    jq -c --arg v "$version" --arg rev "$revision" '
-        def nn: if . == "" then null else . end;
+    jq -c --arg v "$version" --arg rev "$revision" "$US_JQ_NN"'
         {harness: "gemini", method: "extension", scopes: ["user"], version: ($v | nn),
          revision: ($rev | nn), ref: ((.ref // null) | if type == "string" then nn else null end),
          source: ((.source // null) | if type == "string" then nn else null end),
@@ -257,16 +251,14 @@ us_target_version() {
     git -C "$US_GIT" show "$1:plugin.json" 2>/dev/null | jq -r '(.version // empty) | strings' 2>/dev/null
 }
 
-us_commit_fmt() {
-    jq -Rsc '[split("\u0000")[:-1] | . as $p | range(0; length; 2) | {sha: ($p[.] | .[0:7]), subject: $p[. + 1]}] | .[:50]'
-}
-
 us_commit_list() {
-    git -C "$US_GIT" log -z --reverse --format='%H%x00%s' "$1" -- 2>/dev/null | us_commit_fmt
+    git -C "$US_GIT" log -z --format='%H%x00%s' "$@" 2>/dev/null |
+        jq -Rsc '[split("\u0000")[:-1] | . as $p | range(0; length; 2) | {sha: ($p[.] | .[0:7]), subject: $p[. + 1]}] | .[:50]'
 }
 
-us_commit_list_of() {
-    git -C "$US_GIT" log -z --no-walk=unsorted --stdin --format='%H%x00%s' < "$1" 2>/dev/null | us_commit_fmt
+us_resolve() {
+    [[ "$1" =~ ^[0-9a-fA-F]{4,64}$ ]] || return 0
+    git -C "$US_GIT" rev-parse --verify -q "$1^{commit}" 2>/dev/null || true
 }
 
 us_read_folder() {
@@ -281,7 +273,7 @@ us_read_folder() {
         us_err "unexpected shape in $lock"
         return 0
     fi
-    while IFS=$'\037' read -r s u; do
+    while IFS="$US_SEP" read -r s u; do
         if us_source_is_pack "$u"; then
             [[ -n "$pick" ]] || pick="$u"
             idx="${idx:+$idx,}$i"
@@ -293,7 +285,7 @@ us_read_folder() {
     done < <(jq -r '(.skills // {}) | to_entries[] |
         [(.value | if type == "object" then ((.source | strings) // "") else "" end),
          (.value | if type == "object" then ((.sourceUrl | strings) // "") else "" end)] |
-        map(gsub("[\r\n\u0001\u001f]"; " ")) | join("\u001f")' "$lock" 2>/dev/null)
+        map(gsub("[\r\n\u001f]"; " ")) | join("\u001f")' "$lock" 2>/dev/null)
     [[ -n "$idx" ]] || return 0
     [[ -n "$pick" ]] || pick="$pick_s"
     cs=$(jq -r --argjson idx "[$idx]" '(.skills // {} | to_entries) as $a |
@@ -301,11 +293,7 @@ us_read_folder() {
     [[ "$(printf '%s\n' "$cs" | grep -c .)" -gt 1 ]] && mixed=true
     if [[ -n "$US_GIT" ]]; then
         while IFS= read -r c; do
-            if [[ "$c" =~ ^[0-9a-fA-F]{4,64}$ ]]; then
-                full=$(git -C "$US_GIT" rev-parse --verify -q "$c^{commit}" 2>/dev/null) || full=""
-            else
-                full=""
-            fi
+            full=$(us_resolve "$c")
             if [[ -n "$full" ]]; then fulls+=("$full"); else all_ok=0; fi
         done <<< "$cs"
         if (( all_ok )) && (( ${#fulls[@]} )); then
@@ -337,19 +325,12 @@ us_read_folder() {
 }
 
 us_folder_state() {
-    local n i=0 commit folder full rc bad="" pend="" shas="$US_SCRATCH/folder-shas" ordered="$US_SCRATCH/folder-ordered" badnames
-    n=$(printf '%s' "$raw" | jq '.skills | length')
+    local i=0 commit folder full rc bad="" pend="" shas="$US_SCRATCH/folder-shas" ordered="$US_SCRATCH/folder-ordered" badnames
     : > "$shas"
-    while (( i < n )); do
-        commit=$(printf '%s' "$raw" | jq -r --argjson i "$i" '.skills[$i].commit')
-        folder=$(printf '%s' "$raw" | jq -r --argjson i "$i" '.skills[$i].folder')
-        full=""
-        if [[ "$commit" =~ ^[0-9a-fA-F]{4,64}$ ]]; then
-            full=$(git -C "$US_GIT" rev-parse --verify -q "$commit^{commit}" 2>/dev/null) || full=""
-        fi
-        if [[ -z "$full" ]]; then
-            bad="${bad:+$bad,}$i"
-        elif [[ "$full" != "$target_sha" ]] && ! git -C "$US_GIT" merge-base --is-ancestor "$full" "$target_sha" 2>/dev/null; then
+    while IFS="$US_SEP" read -r -d '' commit folder; do
+        full=$(us_resolve "$commit")
+        if [[ -z "$full" ]] ||
+            { [[ "$full" != "$target_sha" ]] && ! git -C "$US_GIT" merge-base --is-ancestor "$full" "$target_sha" 2>/dev/null; }; then
             bad="${bad:+$bad,}$i"
         else
             rc=0
@@ -362,7 +343,7 @@ us_folder_state() {
             fi
         fi
         i=$((i + 1))
-    done
+    done < <(printf '%s' "$raw" | jq -j '.skills[] | [.commit, .folder] | join("\u001f") + "\u0000"')
     if [[ -n "$bad" ]]; then
         state=unknown
         badnames=$(printf '%s' "$raw" | jq -r --argjson b "[$bad]" '[$b[] as $i | .skills[$i].name | gsub("[\r\n]"; " ")] | join(", ")')
@@ -379,32 +360,31 @@ us_folder_state() {
     sort -u "$shas" -o "$shas"
     git -C "$US_GIT" rev-list --reverse --topo-order "$target_sha" 2>/dev/null | grep -Fxf "$shas" > "$ordered" || true
     count=$(grep -c . "$ordered") || count=0
-    commits=$(us_commit_list_of "$ordered") || commits="[]"
+    commits=$(us_commit_list --no-walk=unsorted --stdin < "$ordered") || commits="[]"
     [[ -n "$commits" ]] || commits="[]"
     return 0
 }
 
 us_repin_text() {
-    local harness="$1" source="$2" tag="$3" cmds
-    if ! printf '%s' "$source" | jq -Rse 'test("\\A[A-Za-z0-9._~:/@+-]+\\z")' >/dev/null 2>&1 ||
-        [[ "$source" != *://* && "$source" != /* && "$source" != git@* ]]; then
-        printf 'To move to %s, remove this install and add it again at that tag (see the README).' "$tag"
-        return 0
+    local harness="$1" source="$2" tag="$3" cmds=""
+    if printf '%s' "$source" | jq -Rse 'test("\\A[A-Za-z0-9._~:/@+-]+\\z")' >/dev/null 2>&1 &&
+        [[ "$source" == *://* || "$source" == /* || "$source" == git@* ]]; then
+        case "$harness" in
+            claude|duo)
+                cmds="$harness plugin uninstall $US_PLUGIN_KEY && $harness plugin marketplace remove scuba10steve && $harness plugin marketplace add $source#$tag && $harness plugin install $US_PLUGIN_KEY" ;;
+            codex)
+                cmds="codex plugin remove $US_PLUGIN_KEY && codex plugin marketplace remove scuba10steve && codex plugin marketplace add $source --ref $tag && codex plugin add $US_PLUGIN_KEY" ;;
+            gemini)
+                cmds="gemini extensions uninstall skills && gemini extensions install $source --ref $tag" ;;
+            skills)
+                cmds="npx skills add $source#$tag -g -a <agent…>" ;;
+        esac
     fi
-    case "$harness" in
-        claude|duo)
-            cmds="$harness plugin uninstall $US_PLUGIN_KEY && $harness plugin marketplace remove scuba10steve && $harness plugin marketplace add $source#$tag && $harness plugin install $US_PLUGIN_KEY" ;;
-        codex)
-            cmds="codex plugin remove $US_PLUGIN_KEY && codex plugin marketplace remove scuba10steve && codex plugin marketplace add $source --ref $tag && codex plugin add $US_PLUGIN_KEY" ;;
-        gemini)
-            cmds="gemini extensions uninstall skills && gemini extensions install $source --ref $tag" ;;
-        skills)
-            cmds="npx skills add $source#$tag -g -a <agent…>" ;;
-        *)
-            printf 'To move to %s, remove this install and add it again at that tag (see the README).' "$tag"
-            return 0 ;;
-    esac
-    printf 'To move to %s, run: %s If a step fails, re-run the install form from the README.' "$tag" "$cmds"
+    if [[ -n "$cmds" ]]; then
+        printf 'To move to %s, run: %s If a step fails, re-run the install form from the README.' "$tag" "$cmds"
+    else
+        printf 'To move to %s, remove this install and add it again at that tag (see the README).' "$tag"
+    fi
 }
 
 us_classify() {
@@ -413,15 +393,11 @@ us_classify() {
     local wu="false" preview="none" notes="" commits="[]" count=0 manual="" rev_full="" cmds="[]"
     local pend_idx="" skills_json="null" ref_conflict names bad_names
     raw=$(cat)
-    harness=$(printf '%s' "$raw" | jq -r '.harness // empty')
-    method=$(printf '%s' "$raw" | jq -r '.method // empty')
-    version=$(printf '%s' "$raw" | jq -r '.version // empty')
-    revision=$(printf '%s' "$raw" | jq -r '.revision // empty')
-    ref=$(printf '%s' "$raw" | jq -r '.ref // empty')
-    source=$(printf '%s' "$raw" | jq -r '.source // empty')
-    has_source=$(printf '%s' "$raw" | jq -r '.has_source')
-    user_scope=$(printf '%s' "$raw" | jq -r '.scopes == ["user"]')
-    ref_conflict=$(printf '%s' "$raw" | jq -r '.ref_conflict // false')
+    IFS="$US_SEP" read -r -d '' harness method version revision ref source has_source user_scope ref_conflict < <(
+        printf '%s' "$raw" | jq -j '
+            [(.harness, .method, .version, .revision, .ref, .source | . // "" | tostring),
+             (.has_source, (.scopes == ["user"]), (.ref_conflict // false) | tostring)]
+            | map(gsub("\u001f"; " ")) | join("\u001f")') || true
 
     case "$method" in
         folder) gate=folder ;;
@@ -468,16 +444,14 @@ us_classify() {
     elif [[ -z "$revision" ]]; then
         notes="${notes}revision not recorded"$'\n'
     else
-        if [[ "$revision" =~ ^[0-9a-fA-F]{4,64}$ ]]; then
-            rev_full=$(git -C "$US_GIT" rev-parse --verify -q "$revision^{commit}" 2>/dev/null) || rev_full=""
-        fi
+        rev_full=$(us_resolve "$revision")
         if [[ -z "$rev_full" ]]; then
             notes="${notes}revision not found in the remote"$'\n'
         elif [[ "$rev_full" == "$target_sha" ]]; then
             state=current
         elif git -C "$US_GIT" merge-base --is-ancestor "$rev_full" "$target_sha" 2>/dev/null; then
             state=behind
-            commits=$(us_commit_list "$rev_full..$target_sha") || commits="[]"
+            commits=$(us_commit_list --reverse "$rev_full..$target_sha" --) || commits="[]"
             [[ -n "$commits" ]] || commits="[]"
             count=$(git -C "$US_GIT" rev-list --count "$rev_full..$target_sha" 2>/dev/null) || count=0
             preview=commits
@@ -489,19 +463,18 @@ us_classify() {
         fi
     fi
 
-    if [[ "$tracking" != default-branch ]]; then
-        wu=false
-    elif [[ "$harness" == claude && "$user_scope" != true ]]; then
-        wu=false
-        notes="${notes}scope not updated by this skill"$'\n'
-    elif [[ "$state" == behind ]] &&
-        { [[ "$gate" == commit || "$gate" == folder ]] || { [[ "$gate" == version && -n "$target_version" && "$version" != "$target_version" ]]; }; }; then
-        wu=true
-    elif [[ "$gate" == version && -z "$revision" && -n "$target_version" && "$version" != "$target_version" ]]; then
-        wu=true
-        preview=version-only
-    elif [[ "$gate" == version && "$state" == behind && -n "$target_version" ]]; then
-        notes="${notes}waits for a version bump"$'\n'
+    if [[ "$tracking" == default-branch ]]; then
+        if [[ "$harness" == claude && "$user_scope" != true ]]; then
+            notes="${notes}scope not updated by this skill"$'\n'
+        elif [[ "$state" == behind ]] &&
+            { [[ "$gate" == commit || "$gate" == folder ]] || { [[ "$gate" == version && -n "$target_version" && "$version" != "$target_version" ]]; }; }; then
+            wu=true
+        elif [[ "$gate" == version && -z "$revision" && -n "$target_version" && "$version" != "$target_version" ]]; then
+            wu=true
+            preview=version-only
+        elif [[ "$gate" == version && "$state" == behind && -n "$target_version" ]]; then
+            notes="${notes}waits for a version bump"$'\n'
+        fi
     fi
 
     if [[ "$method" == folder ]]; then
@@ -537,8 +510,7 @@ us_classify() {
     printf '%s' "$raw" | jq -c --arg caller "$US_HARNESS" --arg tracking "$tracking" --arg target "$target" \
         --arg target_sha "$target_sha" --arg target_version "$target_version" --arg gate "$gate" \
         --arg state "$state" --argjson wu "$wu" --arg preview "$preview" --argjson count "${count:-0}" \
-        --argjson skills "$skills_json" --argjson commits "$commits" --argjson cmds "$cmds" --arg manual "$manual" --arg notes "$notes" '
-        def nn: if . == null or . == "" then null else . end;
+        --argjson skills "$skills_json" --slurpfile commits <(printf '%s' "$commits") --argjson cmds "$cmds" --arg manual "$manual" --arg notes "$notes" "$US_JQ_NN"'
         . as $r | {
           harness: $r.harness, method: $r.method, scopes: $r.scopes,
           caller: ($caller != "" and ($r.harness == $caller or ($caller == "opencode" and $r.harness == "skills"))),
@@ -546,7 +518,7 @@ us_classify() {
           tracking: $tracking, ref: ($r.ref | nn), gate: ($gate | nn),
           target: ($target | nn), target_sha: ($target_sha | nn), target_version: ($target_version | nn),
           state: $state, will_update: $wu, preview: $preview,
-          commit_count: $count, commits: $commits, update_commands: $cmds,
+          commit_count: $count, commits: $commits[0], update_commands: $cmds,
           manual: ($manual | nn), notes: ($notes | split("\n") | map(select(. != "")))}
         + {mixed: ($r.mixed == true)}
         + (if $skills != null then {skills: $skills} else {} end)'
@@ -579,20 +551,20 @@ us_emit() {
          errors: $errors}' 2>/dev/null) && [[ -n "$out" ]]; then
         printf '%s\n' "$out"
     else
-        jq -nc --arg repo "$US_REPO" '{repo: $repo, remote: null, installs: [], not_inspected: [], errors: [{text: "internal: document assembly failed"}]}'
+        printf '{"repo":"%s","remote":null,"installs":[],"not_inspected":[],"errors":[{"text":"internal: document assembly failed"}]}\n' "$US_REPO"
     fi
 }
 
 us_main() {
-    local h ok
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
     while (( $# )); do
         case "$1" in
             --harness)
                 [[ $# -ge 2 ]] || { echo "--harness needs a value" >&2; return 1; }
-                ok=0
-                for h in $US_HARNESSES; do [[ "$2" == "$h" ]] && ok=1; done
-                (( ok )) || { echo "Unknown harness: $2" >&2; return 1; }
+                case "$2" in
+                    claude|codex|gemini|duo|kiro|cursor|opencode) ;;
+                    *) echo "Unknown harness: $2" >&2; return 1 ;;
+                esac
                 US_HARNESS="$2"; shift 2 ;;
             -h|--help) us_usage; return 0 ;;
             *) echo "Unknown flag: $1" >&2; us_usage >&2; return 1 ;;

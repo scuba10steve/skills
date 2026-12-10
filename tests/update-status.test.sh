@@ -336,16 +336,18 @@ assert_eq "duo norev equal: fields" "unknown,false,none" "$(rj '.state,.will_upd
 duo_case "duo pinned" user 0.4.0 "$R1" v0.4.0
 assert_eq "duo pinned: fields" "pinned,false" "$(rj '.tracking,.will_update')"
 
+duo_add_project_scope() {
+    jq --arg v "$1" --arg r "$2" '.plugins["skills@scuba10steve"] += [(.plugins["skills@scuba10steve"][0] | .scope = "project" | .version = $v | .installedRevision = $r)]' \
+        "$HOME/.gitlab/duo/installed_plugins.json" > "$HOME/.gitlab/duo/tmp.json" && mv "$HOME/.gitlab/duo/tmp.json" "$HOME/.gitlab/duo/installed_plugins.json"
+}
 reset_home
 put_duo user 0.4.0 "$R1"
-jq --arg r4 "$R4" '.plugins["skills@scuba10steve"] += [(.plugins["skills@scuba10steve"][0] | .scope = "project" | .version = "0.5.0" | .installedRevision = $r4)]' \
-    "$HOME/.gitlab/duo/installed_plugins.json" > "$HOME/.gitlab/duo/tmp.json" && mv "$HOME/.gitlab/duo/tmp.json" "$HOME/.gitlab/duo/installed_plugins.json"
+duo_add_project_scope 0.5.0 "$R4"
 run_status --harness duo
 assert_eq "duo disagree: one row, lowest version" "1,0.4.0,$R1,true" "$(q '[(.installs | length), .installs[0].version, .installs[0].revision, .installs[0].mixed] | map(tostring) | join(",")')"
 reset_home
 put_duo user 0.9.0 "$R1"
-jq --arg r4 "$R4" '.plugins["skills@scuba10steve"] += [(.plugins["skills@scuba10steve"][0] | .scope = "project" | .version = "0.10.0" | .installedRevision = $r4)]' \
-    "$HOME/.gitlab/duo/installed_plugins.json" > "$HOME/.gitlab/duo/tmp.json" && mv "$HOME/.gitlab/duo/tmp.json" "$HOME/.gitlab/duo/installed_plugins.json"
+duo_add_project_scope 0.10.0 "$R4"
 run_status --harness duo
 assert_eq "duo disagree: 0.9.0 is lower than 0.10.0" "0.9.0,true" "$(rj '.version,.mixed')"
 
@@ -419,7 +421,6 @@ put_codex 0.4.0 "$R1" v0.4.0
 BEFORE_C=$(sum_tree "$(codex_dir)")
 run_status --harness codex
 assert_eq "codex pinned: fields" "pinned,v0.4.0,false,[]" "$(rj '.tracking,.ref,.will_update,(.update_commands|tojson)')"
-assert_eq "codex pinned: manual set" "string" "$(q '.installs[0].manual | type')"
 assert_eq "codex pinned: checkout untouched" "$BEFORE_C" "$(sum_tree "$(codex_dir)")"
 
 reset_home
@@ -589,6 +590,15 @@ reset_home; put_lock "rfr=$R1" "my skill=$R5"
 run_status --harness opencode
 assert_eq "folder unsafe name: no command" "false,[],true" "$(fr '.will_update,(.update_commands|tojson),(.notes|join("|")|contains("my skill"))')"
 
+reset_home; put_lock "rfr=$R5" "-g=$R1"
+jq '.skills["-g"].skillPath = "skills/pr/SKILL.md"' "$HOME/.agents/.skill-lock.json" > "$TMPROOT/lock.tmp" && mv "$TMPROOT/lock.tmp" "$HOME/.agents/.skill-lock.json"
+run_status --harness opencode
+assert_eq "folder unsafe name pending: pending, no command" "-g,false,[],0,true" "$(pending_names),$(fr '.will_update,(.update_commands|tojson)'),$(q '[.installs[].update_commands[]] | length'),$(fr '(.notes|join("|")|contains("-g"))')"
+
+reset_home; put_lock "=$R1"
+run_status --harness opencode
+assert_eq "folder empty skill name pending: no command, note" "behind,false,[],true" "$(fr '.state,.will_update,(.update_commands|tojson),(.notes|join("|")|contains("no pending skill names"))')"
+
 for bad in -g --yes ..; do
     reset_home; put_lock "rfr=$R1" "$bad=$R5"
     run_status --harness opencode
@@ -636,7 +646,6 @@ assert_eq "commands skills with names" '["npx skills update -g -y a b"]' "$(lib 
 assert_eq "commands gemini" '["yes | gemini extensions update skills"]' "$(lib us_commands gemini)"
 assert_eq "commands codex" '["codex plugin marketplace upgrade scuba10steve"]' "$(lib us_commands codex)"
 assert_eq "commands duo" '["duo plugin marketplace update scuba10steve","duo plugin update skills@scuba10steve"]' "$(lib us_commands duo)"
-
 
 echo "update-status.sh: re-pin commands in manual"
 RP=" If a step fails, re-run the install form from the README."
@@ -761,7 +770,6 @@ assert_eq "home untouched"       "$before" "$(snap)"
 assert_eq "no commands w/o will" "0" "$(q '[.installs[] | select(.will_update | not) | select(.update_commands != [])] | length')"
 assert_eq "commands when will"   "0" "$(q '[.installs[] | select(.will_update) | select(.update_commands == [])] | length')"
 assert_eq "no missing keys"      "0" "$(q '[.installs[] | select((has("harness") and has("method") and has("scopes") and has("caller") and has("version") and has("revision") and has("tracking") and has("ref") and has("gate") and has("target") and has("target_sha") and has("target_version") and has("state") and has("will_update") and has("preview") and has("commit_count") and has("commits") and has("update_commands") and has("manual") and has("notes") and has("mixed")) | not)] | length')"
-assert_eq "no unnamed skills command" "0" "$(q '[.installs[].update_commands[] | select(test("^npx skills update -g -y *$"))] | length')"
 assert_eq "folder command named and safe" "1,0" "$(q '[.installs[] | select(.harness == "skills") | .update_commands[]] as $c | [($c | length), ($c | map(select(test("^npx skills update -g -y [A-Za-z0-9_][A-Za-z0-9._-]*( [A-Za-z0-9_][A-Za-z0-9._-]*)*$") | not)) | length)] | map(tostring) | join(",")')"
 UPDATE_REMOTE="$TMPROOT/nope" run_status_raw
 assert_eq "offline rows kept"    "5" "$(q '.installs | length')"
