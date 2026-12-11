@@ -95,7 +95,7 @@ us_source_is_pack() {
 }
 
 us_commands() {
-    local harness="$1" names="${2:-}" discover="${3:-}" source="${4:-}" cmd="" re='^[A-Za-z0-9._~:/@+-]+$'
+    local harness="$1" names="${2:-}" discover="${3:-}" source="${4:-}" cmd="" re='^[A-Za-z0-9._~:/@+][A-Za-z0-9._~:/@+-]*$'
     case "$harness" in
         claude) set -- "claude plugin marketplace update scuba10steve" "claude plugin update skills@scuba10steve --scope user" ;;
         duo) set -- "duo plugin marketplace update scuba10steve" "duo plugin update skills@scuba10steve" ;;
@@ -400,7 +400,7 @@ us_folder_state() {
 
 us_repin_text() {
     local harness="$1" source="$2" tag="$3" names="${4:-}" cmds=""
-    if printf '%s' "$source" | jq -Rse 'test("\\A[A-Za-z0-9._~:/@+-]+\\z")' >/dev/null 2>&1 &&
+    if printf '%s' "$source" | jq -Rse 'test("\\A[A-Za-z0-9._~:/@+][A-Za-z0-9._~:/@+-]*\\z")' >/dev/null 2>&1 &&
         [[ "$source" == *://* || "$source" == /* || "$source" == git@* ]]; then
         case "$harness" in
             claude|duo)
@@ -496,6 +496,7 @@ us_classify() {
     fi
 
     if [[ "$method" == folder ]]; then
+        us_source_is_pack "$lock_source" || lock_source=""
         if [[ "$primary" == true && -n "$US_GIT" && -n "$target_sha" ]]; then
             new_skills=$(us_new_skills "$target_sha" "$(printf '%s' "$raw" | jq -c '.all_names')") || new_skills="[]"
             [[ -n "$new_skills" ]] || new_skills="[]"

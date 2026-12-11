@@ -667,6 +667,21 @@ jq '.skills.rfr.source = "scuba10steve/skills extra"' "$HOME/.agents/.skill-lock
 run_status --harness opencode
 assert_eq "new skills with unsafe source: no command" '["pr"],false,[],true' "$(fr '(.new_skills|tojson),.will_update,(.update_commands|tojson),(.notes|join("|")|contains("new skills available"))')"
 
+NS_NOTE="new skills available; add them with npx skills add (see https://github.com/scuba10steve/skills#install)"
+reset_home; put_lock "rfr=$R5"
+jq '.skills.rfr.source = "other/repo"' "$HOME/.agents/.skill-lock.json" > "$TMPROOT/lock.tmp" && mv "$TMPROOT/lock.tmp" "$HOME/.agents/.skill-lock.json"
+run_status --harness opencode
+assert_eq "new skills with a non-pack source: no command, note" '["pr"],false,[],true' "$(fr '(.new_skills|tojson),.will_update,(.update_commands|tojson),(.notes|index("'"$NS_NOTE"'") != null)')"
+for DASHSRC in --yes -x; do
+    reset_home; put_lock "rfr=$R5"
+    jq --arg s "$DASHSRC" '.skills.rfr.source = $s' "$HOME/.agents/.skill-lock.json" > "$TMPROOT/lock.tmp" && mv "$TMPROOT/lock.tmp" "$HOME/.agents/.skill-lock.json"
+    run_status --harness opencode
+    assert_eq "new skills with source $DASHSRC: no command, note" '["pr"],false,[],true' "$(fr '(.new_skills|tojson),.will_update,(.update_commands|tojson),(.notes|index("'"$NS_NOTE"'") != null)')"
+done
+reset_home; put_lock "rfr=$R5" "extra=$R5::https://github.com/scuba10steve/skills"
+run_status --harness opencode
+assert_eq "new skills with two source spellings: no command, note" '["pr"],false,[],true' "$(fr '(.new_skills|tojson),.will_update,(.update_commands|tojson),(.notes|index("'"$NS_NOTE"'") != null)')"
+
 reset_home; put_lock "rfr=$R1:v0.4.0"
 run_status --harness opencode
 assert_eq "new skills on a pinned row: no command, manual set" '["pr"],pinned,false,[],true' "$(fr '(.new_skills|tojson),.tracking,.will_update,(.update_commands|tojson),(.manual != null)')"
@@ -706,6 +721,8 @@ assert_eq "commands skills discover without source" '[]' "$(lib us_commands skil
 assert_eq "commands skills source without discover" '[]' "$(lib us_commands skills "" "" owner/repo)"
 assert_eq "commands skills discover with source" '["npx skills update -g -y --discover --source owner/repo"]' "$(lib us_commands skills "" --discover owner/repo)"
 assert_eq "commands skills discover with unsafe source" '[]' "$(lib us_commands skills "" --discover "a b")"
+assert_eq "commands skills discover with dash-first source" '[]' "$(lib us_commands skills "" --discover --yes)"
+assert_eq "commands skills discover with dash source" '[]' "$(lib us_commands skills "" --discover -x)"
 assert_eq "commands skills names and discover" '["npx skills update -g -y a b --discover"]' "$(lib us_commands skills "a b" --discover)"
 assert_eq "commands skills with names" '["npx skills update -g -y a b"]' "$(lib us_commands skills "a b")"
 assert_eq "commands gemini" '["echo y | gemini extensions update skills"]' "$(lib us_commands gemini)"
@@ -745,6 +762,11 @@ claude_case "repin unpinned behind" user 0.4.0 "$R1"
 assert_eq "repin unpinned behind: manual null" "behind,null" "$(rj '.state,.manual')"
 claude_case "repin pinned current" user 0.5.0 "$R4" v0.5.0
 assert_eq "repin pinned current: manual null" "current,null" "$(rj '.state,.manual')"
+
+reset_home; put_lock "pr=$R5" "rfr=$R1:v0.4.0" "my skill=$R1:v0.4.0"
+run_status --harness opencode
+assert_eq "repin folder with unsafe name among several rows: fallback sentence" "2,pinned,To move to v0.5.0, remove this install and add it again at that tag (see https://github.com/scuba10steve/skills#install).,false" "$(q '.installs | length'),$(frn 1 '.tracking,.manual,.will_update')"
+assert_eq "repin text: dash-first source gets the fallback" "To move to v0.5.0, remove this install and add it again at that tag (see https://github.com/scuba10steve/skills#install)." "$(lib us_repin_text claude "-x://y" v0.5.0)"
 
 US_URL="https://example.invalid/some_org/skills_pack.git"
 reset_home; put_claude user 0.4.0 "$R1" v0.4.0 "$US_URL"
@@ -847,7 +869,7 @@ assert_eq "offline home untouched" "$before" "$(snap)"
 run_status --harness cursor
 assert_eq "cursor marks nothing" "0" "$(q '[.installs[] | select(.caller)] | length')"
 
-FOLDER_CMD_RE='^npx skills update -g -y ([A-Za-z0-9_][A-Za-z0-9._-]*( [A-Za-z0-9_][A-Za-z0-9._-]*)*( --discover)?|--discover --source [A-Za-z0-9._~:/@+-]+)$'
+FOLDER_CMD_RE='^npx skills update -g -y ([A-Za-z0-9_][A-Za-z0-9._-]*( [A-Za-z0-9_][A-Za-z0-9._-]*)*( --discover)?|--discover --source [A-Za-z0-9._~:/@+][A-Za-z0-9._~:/@+-]*)$'
 assert_eq "folder commands were collected" "true" "$([[ $(grep -c . "$TMPROOT/folder-cmds.txt") -gt 10 ]] && echo true || echo false)"
 assert_eq "no folder command is the unnamed or unscoped form" "0" "$(grep -Fx -e 'npx skills update -g -y' -e 'npx skills update -g -y --discover' "$TMPROOT/folder-cmds.txt" | grep -c .)"
 assert_eq "every folder command matches the allowed shape" "0" "$(grep -E -v "$FOLDER_CMD_RE" "$TMPROOT/folder-cmds.txt" | grep -c .)"
