@@ -31,6 +31,7 @@ OUT="" RC=0
 run_status_raw() {
     rm -rf "$TMPDIR"; mkdir -p "$TMPDIR"
     OUT=$("$BASH" "$SCRIPT" "$@" 2>/dev/null); RC=$?
+    printf '%s' "$OUT" | jq -r '.installs[]? | select(.harness == "skills") | .update_commands[]' >> "$TMPROOT/folder-cmds.txt" 2>/dev/null
 }
 run_status() { UPDATE_REMOTE="$REMOTE" run_status_raw "$@"; }
 q() { printf '%s' "$OUT" | jq -r "$1"; }
@@ -525,6 +526,7 @@ put_lock() {
 }
 ZEROS=0000000000000000000000000000000000000000
 fr() { printf '%s' "$OUT" | jq -r ".installs[0] | [$1] | map(tostring) | join(\",\")"; }
+frn() { local n="$1"; printf '%s' "$OUT" | jq -r ".installs[$n] | [$2] | map(tostring) | join(\",\")"; }
 pending_names() { q '.installs[0].skills | map(select(.pending) | .name) | join(",")'; }
 
 echo "update-status.sh: skills lock folder row"
@@ -564,7 +566,22 @@ assert_eq "folder pinned: no update, manual set" "false,[],true,behind" "$(fr '.
 
 reset_home; put_lock "rfr=$R1:v0.4.0" "pr=$R1"
 run_status --harness opencode
-assert_eq "folder refs disagree" "other,unknown,false,[]" "$(fr '.tracking,.state,.will_update,(.update_commands|tojson)')"
+assert_eq "folder ref groups: two rows" "2,true,true" "$(q '.installs | length'),$(frn 0 '.caller'),$(frn 1 '.caller')"
+assert_eq "folder ref groups: no-ref row" "default-branch,pr,null,pr,true,[\"npx skills update -g -y pr\"]" "$(frn 0 '.tracking,(.skills|map(.name)|join(",")),.ref,(.skills|map(select(.pending)|.name)|join(",")),.will_update,(.update_commands|tojson)')"
+assert_eq "folder ref groups: tag row" "pinned,rfr,v0.4.0,rfr,false,[],behind" "$(frn 1 '.tracking,(.skills|map(.name)|join(",")),.ref,(.skills|map(select(.pending)|.name)|join(",")),.will_update,(.update_commands|tojson),.state')"
+assert_eq "folder ref groups: tag row target" "$R4" "$(frn 1 '.target_sha')"
+assert_eq "folder ref groups: tag row manual names its skills" "To move to v0.5.0, run: npx skills add https://github.com/scuba10steve/skills.git#v0.5.0 -g -a <agent…> -s rfr If a step fails, re-run the install form from https://github.com/scuba10steve/skills#install." "$(frn 1 '.manual')"
+assert_eq "folder ref groups: no-ref row has no manual" "null" "$(frn 0 '.manual')"
+
+reset_home; put_lock "rfr=$R1" "pr=$R1:feat/x"
+run_status --harness opencode
+assert_eq "folder branch ref: two rows" "2" "$(q '.installs | length')"
+assert_eq "folder branch ref: unpinned row updatable" "default-branch,rfr,true,[\"npx skills update -g -y rfr\"]" "$(frn 0 '.tracking,(.skills|map(.name)|join(",")),.will_update,(.update_commands|tojson)')"
+assert_eq "folder branch ref: branch row other, no command" "other,feat/x,false,[],true" "$(frn 1 '.tracking,.ref,.will_update,(.update_commands|tojson),(.notes|join("|")|contains("ref feat/x is not a release tag"))')"
+
+reset_home; put_lock "rfr=$R1:feat/y" "pr=$R1:feat/x" "aa=$R1:feat/x"
+run_status --harness opencode
+assert_eq "folder ref groups: sorted refs, one row each" "feat/x,feat/y" "$(q '.installs | map(.ref) | join(",")')"
 
 reset_home; put_lock "rfr=$ZEROS"
 run_status --harness opencode
@@ -624,6 +641,47 @@ reset_home; mkdir -p "$HOME/.agents"; printf '{"skills":[1]}\n' > "$HOME/.agents
 run_status --harness opencode
 assert_eq "folder wrong shape: no row, one error" "0,1" "$(q '[(.installs | length), (.errors | length)] | map(tostring) | join(",")')"
 
+echo "update-status.sh: new pack skills"
+NS_CMD='["npx skills update -g -y --discover --source scuba10steve/skills"]'
+reset_home; put_lock "rfr=$R5"
+run_status --harness opencode
+assert_eq "new skills only: fields" '["pr"],current,new-skills,true' "$(fr '(.new_skills|tojson),.state,.preview,.will_update')"
+assert_eq "new skills only: command" "$NS_CMD" "$(q '.installs[0].update_commands | tojson')"
+
+reset_home; put_lock "rfr=$R1"
+run_status --harness opencode
+assert_eq "new skills and pending: fields" '["pr"],behind,commits,true' "$(fr '(.new_skills|tojson),.state,.preview,.will_update')"
+assert_eq "new skills and pending: command" '["npx skills update -g -y rfr --discover"]' "$(q '.installs[0].update_commands | tojson')"
+
+reset_home; put_lock "rfr=$R5" "pr=$R5"
+run_status --harness opencode
+assert_eq "no new skills: nothing to do" "[],current,none,false,[]" "$(fr '(.new_skills|tojson),.state,.preview,.will_update,(.update_commands|tojson)')"
+
+reset_home; put_lock "rfr=$R5" "extra=$R1:v0.4.0"
+run_status --harness opencode
+assert_eq "new skills with second group: no command, note" '2,["pr"],false,[],true' "$(q '.installs | length'),$(frn 0 '(.new_skills|tojson),.will_update,(.update_commands|tojson),(.notes|join("|")|contains("new skills available; add them with npx skills add (see https://github.com/scuba10steve/skills#install)"))')"
+assert_eq "new skills with second group: only the first row lists them" "[]" "$(frn 1 '(.new_skills|tojson)')"
+
+reset_home; put_lock "rfr=$R5"
+jq '.skills.rfr.source = "scuba10steve/skills extra"' "$HOME/.agents/.skill-lock.json" > "$TMPROOT/lock.tmp" && mv "$TMPROOT/lock.tmp" "$HOME/.agents/.skill-lock.json"
+run_status --harness opencode
+assert_eq "new skills with unsafe source: no command" '["pr"],false,[],true' "$(fr '(.new_skills|tojson),.will_update,(.update_commands|tojson),(.notes|join("|")|contains("new skills available"))')"
+
+reset_home; put_lock "rfr=$R1:v0.4.0"
+run_status --harness opencode
+assert_eq "new skills on a pinned row: no command, manual set" '["pr"],pinned,false,[],true' "$(fr '(.new_skills|tojson),.tracking,.will_update,(.update_commands|tojson),(.manual != null)')"
+reset_home; put_lock "rfr=$R4:v0.4.0"
+run_status --harness opencode
+assert_eq "new skills on a current pinned row: manual still set" '["pr"],current,new-skills,false,[],true' "$(fr '(.new_skills|tojson),.state,.preview,.will_update,(.update_commands|tojson),(.manual != null)')"
+
+reset_home; put_lock "rfr=$R5"
+UPDATE_REMOTE="$TMPROOT/nope" run_status_raw --harness opencode
+assert_eq "new skills offline: none, no command" '[],false,[]' "$(fr '(.new_skills|tojson),.will_update,(.update_commands|tojson)')"
+
+reset_home; put_claude user 0.4.0 "$R1"
+run_status --harness claude
+assert_eq "new_skills is a folder row field only" "false" "$(q '[.installs[] | has("new_skills")] | any')"
+
 reset_home; put_lock "rfr=$R1"
 BEFORE_L=$(cksum < "$HOME/.agents/.skill-lock.json")
 UPDATE_REMOTE="$TMPROOT/nope" run_status_raw --harness opencode
@@ -644,6 +702,11 @@ for s in https://github.com/scuba10steve/skills-fork /tmp/pack ""; do
 done
 ( UPDATE_REMOTE=/x/y; UPDATE_STATUS_LIB=1; . "$SCRIPT"; us_source_is_pack /x/y ); assert_eq "pack: UPDATE_REMOTE" "0" "$?"
 assert_eq "commands skills with no names" '[]' "$(lib us_commands skills)"
+assert_eq "commands skills discover without source" '[]' "$(lib us_commands skills "" --discover)"
+assert_eq "commands skills source without discover" '[]' "$(lib us_commands skills "" "" owner/repo)"
+assert_eq "commands skills discover with source" '["npx skills update -g -y --discover --source owner/repo"]' "$(lib us_commands skills "" --discover owner/repo)"
+assert_eq "commands skills discover with unsafe source" '[]' "$(lib us_commands skills "" --discover "a b")"
+assert_eq "commands skills names and discover" '["npx skills update -g -y a b --discover"]' "$(lib us_commands skills "a b" --discover)"
 assert_eq "commands skills with names" '["npx skills update -g -y a b"]' "$(lib us_commands skills "a b")"
 assert_eq "commands gemini" '["echo y | gemini extensions update skills"]' "$(lib us_commands gemini)"
 assert_eq "commands codex" '["codex plugin marketplace upgrade scuba10steve"]' "$(lib us_commands codex)"
@@ -783,6 +846,11 @@ assert_eq "offline one error"    "1" "$(q '.errors | length')"
 assert_eq "offline home untouched" "$before" "$(snap)"
 run_status --harness cursor
 assert_eq "cursor marks nothing" "0" "$(q '[.installs[] | select(.caller)] | length')"
+
+FOLDER_CMD_RE='^npx skills update -g -y ([A-Za-z0-9_][A-Za-z0-9._-]*( [A-Za-z0-9_][A-Za-z0-9._-]*)*( --discover)?|--discover --source [A-Za-z0-9._~:/@+-]+)$'
+assert_eq "folder commands were collected" "true" "$([[ $(grep -c . "$TMPROOT/folder-cmds.txt") -gt 10 ]] && echo true || echo false)"
+assert_eq "no folder command is the unnamed or unscoped form" "0" "$(grep -Fx -e 'npx skills update -g -y' -e 'npx skills update -g -y --discover' "$TMPROOT/folder-cmds.txt" | grep -c .)"
+assert_eq "every folder command matches the allowed shape" "0" "$(grep -E -v "$FOLDER_CMD_RE" "$TMPROOT/folder-cmds.txt" | grep -c .)"
 
 assert_eq "no 'not exercised' in the script" "0" "$(grep -c 'not exercised' "$SCRIPT")"
 assert_eq "no bare README pointer in script" "0" "$(grep -c 'the README' "$SCRIPT")"

@@ -119,7 +119,7 @@ Run `/update`: it previews what a pack update would bring in for each install on
 - Claude Code and GitLab Duo CLI take an update only when the manifest `version` changed.
 - An unpinned Codex or Gemini CLI install takes any new commit.
 - `npx skills update` without skill names also updates skills from other sources in the lock; `/update` names the skills.
-- Plain-folder installs are updated skill by skill, only for skills whose folder changed.
+- Plain-folder installs are updated skill by skill, only for skills whose folder changed, and skills added to the pack since the install are offered too.
 
 ## Releasing
 

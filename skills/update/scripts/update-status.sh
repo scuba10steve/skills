@@ -95,13 +95,22 @@ us_source_is_pack() {
 }
 
 us_commands() {
-    local harness="$1" names="${2:-}"
+    local harness="$1" names="${2:-}" discover="${3:-}" source="${4:-}" cmd="" re='^[A-Za-z0-9._~:/@+-]+$'
     case "$harness" in
         claude) set -- "claude plugin marketplace update scuba10steve" "claude plugin update skills@scuba10steve --scope user" ;;
         duo) set -- "duo plugin marketplace update scuba10steve" "duo plugin update skills@scuba10steve" ;;
         codex) set -- "codex plugin marketplace upgrade scuba10steve" ;;
         gemini) set -- "echo y | gemini extensions update skills" ;;
-        skills) if [[ -n "$names" ]]; then set -- "npx skills update -g -y $names"; else set --; fi ;;
+        skills)
+            if [[ -n "$names" ]]; then
+                cmd="npx skills update -g -y $names"
+                [[ "$discover" == --discover ]] && cmd="$cmd --discover"
+                set -- "$cmd"
+            elif [[ "$discover" == --discover && "$source" =~ $re ]]; then
+                set -- "npx skills update -g -y --discover --source $source"
+            else
+                set --
+            fi ;;
         *) set -- ;;
     esac
     if (( $# )); then
@@ -261,9 +270,50 @@ us_resolve() {
     git -C "$US_GIT" rev-parse --verify -q "$1^{commit}" 2>/dev/null || true
 }
 
-us_read_folder() {
-    local lock="$HOME/.agents/.skill-lock.json" idx="" i=0 s u pick="" pick_s="" cs c d revision="" full ok all_ok=1 mixed=false
+us_folder_group() {
+    local lock="$1" idx="$2" all_idx="$3" src="$4" gcount="$5" primary="$6" cs c d revision="" full ok all_ok=1 mixed=false
     local -a fulls=()
+    cs=$(jq -r --argjson idx "[$idx]" '(.skills // {} | to_entries) as $a |
+        [$idx[] as $i | $a[$i].value.commit | if type == "string" then . else "" end] | unique | .[]' "$lock" 2>/dev/null) || cs=""
+    [[ "$(printf '%s\n' "$cs" | grep -c .)" -gt 1 ]] && mixed=true
+    if [[ -n "$US_GIT" ]]; then
+        while IFS= read -r c; do
+            full=$(us_resolve "$c")
+            if [[ -n "$full" ]]; then fulls+=("$full"); else all_ok=0; fi
+        done <<< "$cs"
+        if (( all_ok )) && (( ${#fulls[@]} )); then
+            for c in "${fulls[@]}"; do
+                ok=1
+                for d in "${fulls[@]}"; do
+                    git -C "$US_GIT" merge-base --is-ancestor "$c" "$d" 2>/dev/null || { ok=0; break; }
+                done
+                if (( ok )); then revision="$c"; break; fi
+            done
+        fi
+    elif [[ "$mixed" == false && "$cs" =~ ^[0-9a-fA-F]{4,64}$ ]]; then
+        revision="$cs"
+    fi
+    jq -c --argjson idx "[$idx]" --argjson all "[$all_idx]" --arg src "$src" --arg rev "$revision" --argjson mixed "$mixed" \
+        --argjson gcount "$gcount" --argjson primary "$primary" '
+        (.skills // {} | to_entries) as $a | [$idx[] as $i | $a[$i]] as $p |
+        {harness: "skills", method: "folder", scopes: ["user"], version: null,
+         revision: ($rev | if . == "" then null else . end),
+         ref: ($p[0].value.ref | if type == "string" and . != "" then . else null end),
+         source: $src, has_source: true, mixed: $mixed,
+         folder_rows: $gcount, primary: $primary,
+         lock_source: ([$all[] as $i | $a[$i].value.source | strings] | unique | if length == 1 then .[0] else "" end),
+         all_names: [$all[] as $i | $a[$i].key],
+         skills: ($p | map({name: .key,
+                            commit: (.value.commit | if type == "string" then . else "" end),
+                            folder: ((.value.skillPath | if type == "string" and endswith("/SKILL.md") then .[:-9] else null end)
+                                     // ("skills/" + .key))}))}' "$lock" 2>/dev/null ||
+        us_err "cannot read installs from $lock"
+    return 0
+}
+
+us_read_folder() {
+    local lock="$HOME/.agents/.skill-lock.json" idx="" i=0 s u pick="" pick_s="" g gcount first=true
+    local groups
     [[ -f "$lock" ]] || return 0
     if ! jq -e . "$lock" >/dev/null 2>&1; then
         us_err "cannot parse $lock"
@@ -288,40 +338,23 @@ us_read_folder() {
         map(gsub("[\r\n\u001f]"; " ")) | join("\u001f")' "$lock" 2>/dev/null)
     [[ -n "$idx" ]] || return 0
     [[ -n "$pick" ]] || pick="$pick_s"
-    cs=$(jq -r --argjson idx "[$idx]" '(.skills // {} | to_entries) as $a |
-        [$idx[] as $i | $a[$i].value.commit | if type == "string" then . else "" end] | unique | .[]' "$lock" 2>/dev/null) || cs=""
-    [[ "$(printf '%s\n' "$cs" | grep -c .)" -gt 1 ]] && mixed=true
-    if [[ -n "$US_GIT" ]]; then
-        while IFS= read -r c; do
-            full=$(us_resolve "$c")
-            if [[ -n "$full" ]]; then fulls+=("$full"); else all_ok=0; fi
-        done <<< "$cs"
-        if (( all_ok )) && (( ${#fulls[@]} )); then
-            for c in "${fulls[@]}"; do
-                ok=1
-                for d in "${fulls[@]}"; do
-                    git -C "$US_GIT" merge-base --is-ancestor "$c" "$d" 2>/dev/null || { ok=0; break; }
-                done
-                if (( ok )); then revision="$c"; break; fi
-            done
-        fi
-    elif [[ "$mixed" == false && "$cs" =~ ^[0-9a-fA-F]{4,64}$ ]]; then
-        revision="$cs"
-    fi
-    jq -c --argjson idx "[$idx]" --arg src "$pick" --arg rev "$revision" --argjson mixed "$mixed" '
-        (.skills // {} | to_entries) as $a | [$idx[] as $i | $a[$i]] as $p |
-        ($p | map(.value.ref | if type == "string" then . else "" end) | unique) as $refs |
-        {harness: "skills", method: "folder", scopes: ["user"], version: null,
-         revision: ($rev | if . == "" then null else . end),
-         ref: (if ($refs | length) == 1 and $refs[0] != "" then $refs[0] else null end),
-         ref_conflict: (($refs | length) > 1),
-         source: $src, has_source: true, mixed: $mixed,
-         skills: ($p | map({name: .key,
-                            commit: (.value.commit | if type == "string" then . else "" end),
-                            folder: ((.value.skillPath | if type == "string" and endswith("/SKILL.md") then .[:-9] else null end)
-                                     // ("skills/" + .key))}))}' "$lock" 2>/dev/null ||
-        us_err "cannot read installs from $lock"
+    groups=$(jq -r --argjson idx "[$idx]" '(.skills // {} | to_entries) as $a |
+        [$idx[] as $i | {i: $i, r: ($a[$i].value.ref | if type == "string" then . else "" end)}] |
+        group_by(.r) | .[] | map(.i | tostring) | join(",")' "$lock" 2>/dev/null) || groups="$idx"
+    gcount=$(printf '%s\n' "$groups" | grep -c .) || gcount=1
+    while IFS= read -r g; do
+        [[ -n "$g" ]] || continue
+        us_folder_group "$lock" "$g" "$idx" "$pick" "$gcount" "$first"
+        first=false
+    done <<< "$groups"
     return 0
+}
+
+us_new_skills() {
+    local sha="$1" have="$2" n
+    git -C "$US_GIT" -c core.quotepath=false ls-tree -z -d --name-only "$sha:skills/" 2>/dev/null |
+        { while IFS= read -r -d '' n; do printf '%s\n' "${n//$'\n'/ }"; done; } |
+        jq -Rnc --argjson have "$have" '[inputs | select(length > 0) | select(. as $n | $have | index([$n]) | not)] | sort | unique'
 }
 
 us_folder_state() {
@@ -366,7 +399,7 @@ us_folder_state() {
 }
 
 us_repin_text() {
-    local harness="$1" source="$2" tag="$3" cmds=""
+    local harness="$1" source="$2" tag="$3" names="${4:-}" cmds=""
     if printf '%s' "$source" | jq -Rse 'test("\\A[A-Za-z0-9._~:/@+-]+\\z")' >/dev/null 2>&1 &&
         [[ "$source" == *://* || "$source" == /* || "$source" == git@* ]]; then
         case "$harness" in
@@ -377,7 +410,7 @@ us_repin_text() {
             gemini)
                 cmds="gemini extensions uninstall skills && gemini extensions install $source --ref $tag" ;;
             skills)
-                cmds="npx skills add $source#$tag -g -a <agent…>" ;;
+                cmds="npx skills add $source#$tag -g -a <agent…>${names:+ -s $names}" ;;
         esac
     fi
     if [[ -n "$cmds" ]]; then
@@ -391,12 +424,13 @@ us_classify() {
     local raw harness method version revision ref source has_source user_scope
     local tracking="other" target="" target_sha="" target_version="" gate="" state="unknown"
     local wu="false" preview="none" notes="" commits="[]" count=0 manual="" rev_full="" cmds="[]"
-    local pend_idx="" skills_json="null" ref_conflict names bad_names
+    local pend_idx="" skills_json="null" primary folder_rows lock_source new_skills="[]" discover="" names bad_names repin_source repin_names=""
     raw=$(cat)
-    IFS="$US_SEP" read -r -d '' harness method version revision ref source has_source user_scope ref_conflict < <(
+    IFS="$US_SEP" read -r -d '' harness method version revision ref source has_source user_scope primary folder_rows lock_source < <(
         printf '%s' "$raw" | jq -j '
             [(.harness, .method, .version, .revision, .ref, .source | . // "" | tostring),
-             (.has_source, (.scopes == ["user"]), (.ref_conflict // false) | tostring)]
+             (.has_source, (.scopes == ["user"]), (.primary // false) | tostring),
+             ((.folder_rows // 0), (.lock_source // "") | tostring)]
             | map(gsub("\u001f"; " ")) | join("\u001f")') || true
 
     case "$method" in
@@ -411,8 +445,6 @@ us_classify() {
         notes="${notes}no marketplace record"$'\n'
     elif ! us_source_is_pack "$source"; then
         notes="${notes}source ${source:-unknown} is not the pack's remote"$'\n'
-    elif [[ "$ref_conflict" == true ]]; then
-        notes="${notes}skills disagree on ref"$'\n'
     elif [[ -z "$ref" ]]; then
         tracking=default-branch
     elif [[ -z "$US_GIT" ]]; then
@@ -463,11 +495,21 @@ us_classify() {
         fi
     fi
 
+    if [[ "$method" == folder ]]; then
+        if [[ "$primary" == true && -n "$US_GIT" && -n "$target_sha" ]]; then
+            new_skills=$(us_new_skills "$target_sha" "$(printf '%s' "$raw" | jq -c '.all_names')") || new_skills="[]"
+            [[ -n "$new_skills" ]] || new_skills="[]"
+        fi
+        [[ "$new_skills" != "[]" && "$preview" == none ]] && preview=new-skills
+    fi
+
     if [[ "$tracking" == default-branch ]]; then
         if [[ "$harness" == claude && "$user_scope" != true ]]; then
             notes="${notes}scope not updated by this skill"$'\n'
         elif [[ "$state" == behind ]] &&
             { [[ "$gate" == commit || "$gate" == folder ]] || { [[ "$gate" == version && -n "$target_version" && "$version" != "$target_version" ]]; }; }; then
+            wu=true
+        elif [[ "$gate" == folder && "$state" == current && "$new_skills" != "[]" ]]; then
             wu=true
         elif [[ "$gate" == version && -z "$revision" && -n "$target_version" && "$version" != "$target_version" ]]; then
             wu=true
@@ -489,8 +531,17 @@ us_classify() {
     if [[ "$wu" == true ]]; then
         if [[ "$method" == folder ]]; then
             names=$(printf '%s' "$skills_json" | jq -r '[.[] | select(.pending) | .name] | sort | join(" ")') || names=""
+            [[ "$new_skills" == "[]" ]] || discover="--discover"
             if [[ -n "$names" ]]; then
-                cmds=$(us_commands "$harness" "$names") || cmds="[]"
+                cmds=$(us_commands "$harness" "$names" "$discover") || cmds="[]"
+            elif [[ -n "$discover" && -z "$pend_idx" ]]; then
+                if [[ "$folder_rows" == 1 ]]; then
+                    cmds=$(us_commands "$harness" "" "$discover" "$lock_source") || cmds="[]"
+                fi
+                if [[ "$cmds" == "[]" ]]; then
+                    wu=false
+                    notes="${notes}new skills available; add them with npx skills add (see https://github.com/scuba10steve/skills#install)"$'\n'
+                fi
             else
                 wu=false
                 notes="${notes}no pending skill names could be read"$'\n'
@@ -503,14 +554,22 @@ us_classify() {
         wu=false
     fi
     if [[ "$tracking" == pinned ]] &&
-        { [[ "$state" == behind ]] || { [[ -z "$revision" && -n "$target_version" && "$version" != "$target_version" ]]; }; }; then
-        manual=$(us_repin_text "$harness" "$source" "$US_TAG")
+        { [[ "$state" == behind ]] || [[ "$new_skills" != "[]" ]] || { [[ -z "$revision" && -n "$target_version" && "$version" != "$target_version" ]]; }; }; then
+        repin_source="$source"
+        if [[ "$method" == folder && "$folder_rows" -gt 1 ]]; then
+            if [[ -n "$bad_names" ]]; then
+                repin_source=""
+            else
+                repin_names=$(printf '%s' "$raw" | jq -r '[.skills[].name] | sort | join(" ")')
+            fi
+        fi
+        manual=$(us_repin_text "$harness" "$repin_source" "$US_TAG" "$repin_names")
     fi
 
     printf '%s' "$raw" | jq -c --arg caller "$US_HARNESS" --arg tracking "$tracking" --arg target "$target" \
         --arg target_sha "$target_sha" --arg target_version "$target_version" --arg gate "$gate" \
         --arg state "$state" --argjson wu "$wu" --arg preview "$preview" --argjson count "${count:-0}" \
-        --argjson skills "$skills_json" --slurpfile commits <(printf '%s' "$commits") --argjson cmds "$cmds" --arg manual "$manual" --arg notes "$notes" "$US_JQ_NN"'
+        --argjson skills "$skills_json" --argjson new_skills "$new_skills" --slurpfile commits <(printf '%s' "$commits") --argjson cmds "$cmds" --arg manual "$manual" --arg notes "$notes" "$US_JQ_NN"'
         . as $r | {
           harness: $r.harness, method: $r.method, scopes: $r.scopes,
           caller: ($caller != "" and ($r.harness == $caller or ($caller == "opencode" and $r.harness == "skills"))),
@@ -521,7 +580,7 @@ us_classify() {
           commit_count: $count, commits: $commits[0], update_commands: $cmds,
           manual: ($manual | nn), notes: ($notes | split("\n") | map(select(. != "")))}
         + {mixed: ($r.mixed == true)}
-        + (if $skills != null then {skills: $skills} else {} end)'
+        + (if $skills != null then {skills: $skills, new_skills: $new_skills} else {} end)'
 }
 
 us_run_reader() {
