@@ -252,8 +252,8 @@ us_target_version() {
 }
 
 us_commit_list() {
-    git -C "$US_GIT" log -z --format='%H%x00%s' "$@" 2>/dev/null |
-        jq -Rsc '[split("\u0000")[:-1] | . as $p | range(0; length; 2) | {sha: ($p[.] | .[0:7]), subject: $p[. + 1]}] | .[:50]'
+    git -C "$US_GIT" log --format='%H%x1f%s' "$@" 2>/dev/null |
+        jq -Rnc '[inputs | select(length > 0) | split("\u001f") | {sha: .[0][0:7], subject: (.[1:] | join("\u001f"))}] | .[:50]'
 }
 
 us_resolve() {

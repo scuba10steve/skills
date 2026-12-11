@@ -184,6 +184,8 @@ assert_eq "ub: shas are R2..R5 in order" "${R2:0:7},${R3:0:7},${R4:0:7},${R5:0:7
 EXPECT_SUBJECT=$(printf 'docs: "quoted" \\ back\ttab \303\274n\303\257')
 assert_eq "ub: subject byte for byte" "$EXPECT_SUBJECT" "$(q '.installs[0].commits[0].subject')"
 assert_eq "ub: commit list" "4" "$(q '.installs[0].commits | length')"
+assert_eq "ub: every commit has a subject" "0" "$(q '[.installs[0].commits[] | select((.subject // "") == "")] | length')"
+assert_eq "ub: last subject" "$(g -C "$REMOTE" log -1 --format=%s "$R5")" "$(q '.installs[0].commits[-1].subject')"
 assert_eq "ub: commands" '["claude plugin marketplace update scuba10steve","claude plugin update skills@scuba10steve --scope user"]' "$(q '.installs[0].update_commands' | jq -c .)"
 assert_eq "ub: all keys present" "true" "$(q '.installs[0] | (["harness","method","scopes","caller","version","revision","tracking","ref","gate","target","target_sha","target_version","state","will_update","preview","commit_count","commits","update_commands","manual","notes"] - keys) == []')"
 assert_eq "ub: scopes, version, revision, ref" "[\"user\"],0.4.0,$R1,null" "$(rj '(.scopes|tojson),.version,.revision,.ref')"
