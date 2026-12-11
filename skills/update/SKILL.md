@@ -1,6 +1,6 @@
 ---
 name: update
-description: Report the installed copies of this skill pack per harness, show what an update would change, and run the update on confirmation. Use when the user invokes /update or asks to update this skill pack.
+description: Report the installed copies of this skill pack per harness, show what an update would change, and run the update on confirmation. Use when the user invokes /update (/skills:update where the harness namespaces plugin skills) or asks to update this skill pack.
 ---
 
 # Update

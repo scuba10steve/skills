@@ -113,7 +113,7 @@ npx skills add https://github.com/scuba10steve/skills.git#<tag> -g -a <agent…>
 
 ## Updating
 
-Run `/update`: it previews what a pack update would bring in for each install on this machine and updates on a yes.
+Run `/update`; as a Claude Code plugin the skill is namespaced, `/skills:update`: it previews what a pack update would bring in for each install on this machine and updates on a yes.
 
 - A pinned install records the tag, and no update command moves it. To move to a newer release, remove the install and add it again at the newer tag.
 - Claude Code and GitLab Duo CLI take an update only when the manifest `version` changed.
