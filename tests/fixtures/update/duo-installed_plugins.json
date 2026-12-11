@@ -1,0 +1,15 @@
+{
+  "plugins": {
+    "skills@scuba10steve": [
+      {
+        "version": "VERSION",
+        "installedRevision": "REVISION",
+        "scope": "user",
+        "installPath": "/home/example/.gitlab/duo/plugins/cache/scuba10steve/skills/VERSION",
+        "installedAt": "2026-01-01T00:00:00.000Z",
+        "lastUpdated": "2026-01-01T00:00:00.000Z",
+        "sourcePath": "/home/example/.gitlab/duo/plugins/marketplaces/scuba10steve"
+      }
+    ]
+  }
+}
