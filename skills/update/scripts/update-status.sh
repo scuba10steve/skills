@@ -420,11 +420,8 @@ us_repin_text() {
     fi
 }
 
-us_classify() {
-    local raw harness method version revision ref source has_source user_scope
-    local tracking="other" target="" target_sha="" target_version="" gate="" state="unknown"
-    local wu="false" preview="none" notes="" commits="[]" count=0 manual="" rev_full="" cmds="[]"
-    local pend_idx="" skills_json="null" primary folder_rows lock_source new_skills="[]" discover="" names bad_names repin_source repin_names=""
+# reads: stdin; sets: raw harness method version revision ref source has_source user_scope primary folder_rows lock_source
+us_row_read() {
     raw=$(cat)
     IFS="$US_SEP" read -r -d '' harness method version revision ref source has_source user_scope primary folder_rows lock_source < <(
         printf '%s' "$raw" | jq -j '
@@ -432,7 +429,10 @@ us_classify() {
              (.has_source, (.scopes == ["user"]), (.primary // false) | tostring),
              ((.folder_rows // 0), (.lock_source // "") | tostring)]
             | map(gsub("\u001f"; " ")) | join("\u001f")') || true
+}
 
+# reads: harness method; sets: gate
+us_row_gate() {
     case "$method" in
         folder) gate=folder ;;
         *) case "$harness" in
@@ -440,7 +440,10 @@ us_classify() {
                codex|gemini) gate=commit ;;
            esac ;;
     esac
+}
 
+# reads: has_source source ref; sets: tracking notes
+us_row_tracking() {
     if [[ "$has_source" != "true" ]]; then
         notes="${notes}no marketplace record"$'\n'
     elif ! us_source_is_pack "$source"; then
@@ -455,7 +458,10 @@ us_classify() {
     else
         notes="${notes}ref $ref is not a release tag of the remote"$'\n'
     fi
+}
 
+# reads: tracking gate; sets: target target_sha target_version notes
+us_row_target() {
     case "$tracking" in
         pinned) target=latest-tag; target_sha="$US_TAG_SHA" ;;
         default-branch) target=default-branch; target_sha="$US_HEAD_SHA" ;;
@@ -466,94 +472,130 @@ us_classify() {
             notes="${notes}plugin.json unreadable at the target"$'\n'
         fi
     fi
+}
 
+# reads: revision target_sha; sets: state commits count preview notes
+us_plugin_state() {
+    local rev_full
+    if [[ -z "$revision" ]]; then
+        notes="${notes}revision not recorded"$'\n'
+        return 0
+    fi
+    rev_full=$(us_resolve "$revision")
+    if [[ -z "$rev_full" ]]; then
+        notes="${notes}revision not found in the remote"$'\n'
+    elif [[ "$rev_full" == "$target_sha" ]]; then
+        state=current
+    elif git -C "$US_GIT" merge-base --is-ancestor "$rev_full" "$target_sha" 2>/dev/null; then
+        state=behind
+        commits=$(us_commit_list --reverse "$rev_full..$target_sha" --) || commits="[]"
+        [[ -n "$commits" ]] || commits="[]"
+        count=$(git -C "$US_GIT" rev-list --count "$rev_full..$target_sha" 2>/dev/null) || count=0
+        preview=commits
+    elif git -C "$US_GIT" merge-base --is-ancestor "$target_sha" "$rev_full" 2>/dev/null; then
+        state=ahead
+    else
+        state=diverged
+        notes="${notes}revision and target have diverged"$'\n'
+    fi
+}
+
+# reads: tracking method; sets: state commits count preview pend_idx notes
+us_row_state() {
     if [[ "$tracking" == other ]]; then
-        :
+        return 0
     elif [[ -z "$US_GIT" ]]; then
         notes="${notes}remote unreachable"$'\n'
     elif [[ "$method" == folder ]]; then
         us_folder_state
-    elif [[ -z "$revision" ]]; then
-        notes="${notes}revision not recorded"$'\n'
     else
-        rev_full=$(us_resolve "$revision")
-        if [[ -z "$rev_full" ]]; then
-            notes="${notes}revision not found in the remote"$'\n'
-        elif [[ "$rev_full" == "$target_sha" ]]; then
-            state=current
-        elif git -C "$US_GIT" merge-base --is-ancestor "$rev_full" "$target_sha" 2>/dev/null; then
-            state=behind
-            commits=$(us_commit_list --reverse "$rev_full..$target_sha" --) || commits="[]"
-            [[ -n "$commits" ]] || commits="[]"
-            count=$(git -C "$US_GIT" rev-list --count "$rev_full..$target_sha" 2>/dev/null) || count=0
-            preview=commits
-        elif git -C "$US_GIT" merge-base --is-ancestor "$target_sha" "$rev_full" 2>/dev/null; then
-            state=ahead
-        else
-            state=diverged
-            notes="${notes}revision and target have diverged"$'\n'
-        fi
+        us_plugin_state
     fi
+}
 
+# folder rows only; reads: raw primary target_sha pend_idx; sets: lock_source new_skills preview skills_json bad_names
+us_folder_extras() {
+    us_source_is_pack "$lock_source" || lock_source=""
+    if [[ "$primary" == true && -n "$US_GIT" && -n "$target_sha" ]]; then
+        new_skills=$(us_new_skills "$target_sha" "$(printf '%s' "$raw" | jq -c '.all_names')") || new_skills="[]"
+        [[ -n "$new_skills" ]] || new_skills="[]"
+    fi
+    if [[ "$new_skills" != "[]" && "$preview" == none ]]; then
+        preview=new-skills
+    fi
+    skills_json=$(printf '%s' "$raw" | jq -c --argjson p "[$pend_idx]" '
+        .skills | to_entries | map(.key as $i | .value | {name, commit, pending: ($p | index($i) != null)})') || skills_json="null"
+    bad_names=$(printf '%s' "$raw" | jq -r '[.skills[].name | select(test("\\A[A-Za-z0-9_][A-Za-z0-9._-]*\\z") | not) | gsub("[\r\n]"; " ")] | join(", ")')
+}
+
+# reads: gate target_version version
+us_row_gate_met() {
+    case "$gate" in
+        commit|folder) return 0 ;;
+        version) [[ -n "$target_version" && "$version" != "$target_version" ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+# the spec's will_update rules, first match decides; reads: tracking harness user_scope state gate revision version target_version new_skills bad_names; sets: wu preview notes
+us_row_decide() {
+    wu=false
+    if [[ -n "$bad_names" ]]; then
+        notes="${notes}skill name not safe in a command: ${bad_names}"$'\n'
+    elif [[ "$tracking" != default-branch ]]; then
+        :
+    elif [[ "$harness" == claude && "$user_scope" != true ]]; then
+        notes="${notes}scope not updated by this skill"$'\n'
+    elif [[ "$state" == behind ]] && us_row_gate_met; then
+        wu=true
+    elif [[ "$gate" == folder && "$state" == current && "$new_skills" != "[]" ]]; then
+        wu=true
+    elif [[ "$gate" == version && -z "$revision" && -n "$target_version" && "$version" != "$target_version" ]]; then
+        wu=true
+        preview=version-only
+    elif [[ "$gate" == version && "$state" == behind && -n "$target_version" ]]; then
+        notes="${notes}waits for a version bump"$'\n'
+    fi
+    return 0
+}
+
+# folder rows only; reads: harness skills_json new_skills pend_idx folder_rows lock_source; sets: cmds notes
+us_folder_commands() {
+    local names discover=""
+    names=$(printf '%s' "$skills_json" | jq -r '[.[] | select(.pending) | .name] | sort | join(" ")') || names=""
+    [[ "$new_skills" == "[]" ]] || discover="--discover"
+    if [[ -n "$names" ]]; then
+        cmds=$(us_commands "$harness" "$names" "$discover") || cmds="[]"
+    elif [[ -n "$discover" && -z "$pend_idx" ]]; then
+        if [[ "$folder_rows" == 1 ]]; then
+            cmds=$(us_commands "$harness" "" "$discover" "$lock_source") || cmds="[]"
+        fi
+        if [[ "$cmds" == "[]" ]]; then
+            notes="${notes}new skills available; add them with npx skills add (see https://github.com/scuba10steve/skills#install)"$'\n'
+        fi
+    else
+        notes="${notes}no pending skill names could be read"$'\n'
+    fi
+}
+
+# reads: wu method harness; sets: cmds notes, and wu (the only place a decided true is turned back to false)
+us_row_commands() {
+    if [[ "$wu" != true ]]; then
+        return 0
+    fi
     if [[ "$method" == folder ]]; then
-        us_source_is_pack "$lock_source" || lock_source=""
-        if [[ "$primary" == true && -n "$US_GIT" && -n "$target_sha" ]]; then
-            new_skills=$(us_new_skills "$target_sha" "$(printf '%s' "$raw" | jq -c '.all_names')") || new_skills="[]"
-            [[ -n "$new_skills" ]] || new_skills="[]"
-        fi
-        [[ "$new_skills" != "[]" && "$preview" == none ]] && preview=new-skills
+        us_folder_commands
+    else
+        cmds=$(us_commands "$harness") || cmds="[]"
     fi
-
-    if [[ "$tracking" == default-branch ]]; then
-        if [[ "$harness" == claude && "$user_scope" != true ]]; then
-            notes="${notes}scope not updated by this skill"$'\n'
-        elif [[ "$state" == behind ]] &&
-            { [[ "$gate" == commit || "$gate" == folder ]] || { [[ "$gate" == version && -n "$target_version" && "$version" != "$target_version" ]]; }; }; then
-            wu=true
-        elif [[ "$gate" == folder && "$state" == current && "$new_skills" != "[]" ]]; then
-            wu=true
-        elif [[ "$gate" == version && -z "$revision" && -n "$target_version" && "$version" != "$target_version" ]]; then
-            wu=true
-            preview=version-only
-        elif [[ "$gate" == version && "$state" == behind && -n "$target_version" ]]; then
-            notes="${notes}waits for a version bump"$'\n'
-        fi
-    fi
-
-    if [[ "$method" == folder ]]; then
-        skills_json=$(printf '%s' "$raw" | jq -c --argjson p "[$pend_idx]" '
-            .skills | to_entries | map(.key as $i | .value | {name, commit, pending: ($p | index($i) != null)})') || skills_json="null"
-        bad_names=$(printf '%s' "$raw" | jq -r '[.skills[].name | select(test("\\A[A-Za-z0-9_][A-Za-z0-9._-]*\\z") | not) | gsub("[\r\n]"; " ")] | join(", ")')
-        if [[ -n "$bad_names" ]]; then
-            wu=false
-            notes="${notes}skill name not safe in a command: ${bad_names}"$'\n'
-        fi
-    fi
-    if [[ "$wu" == true ]]; then
-        if [[ "$method" == folder ]]; then
-            names=$(printf '%s' "$skills_json" | jq -r '[.[] | select(.pending) | .name] | sort | join(" ")') || names=""
-            [[ "$new_skills" == "[]" ]] || discover="--discover"
-            if [[ -n "$names" ]]; then
-                cmds=$(us_commands "$harness" "$names" "$discover") || cmds="[]"
-            elif [[ -n "$discover" && -z "$pend_idx" ]]; then
-                if [[ "$folder_rows" == 1 ]]; then
-                    cmds=$(us_commands "$harness" "" "$discover" "$lock_source") || cmds="[]"
-                fi
-                if [[ "$cmds" == "[]" ]]; then
-                    wu=false
-                    notes="${notes}new skills available; add them with npx skills add (see https://github.com/scuba10steve/skills#install)"$'\n'
-                fi
-            else
-                wu=false
-                notes="${notes}no pending skill names could be read"$'\n'
-            fi
-        else
-            cmds=$(us_commands "$harness") || cmds="[]"
-        fi
-    fi
-    if [[ "$wu" == true && "$cmds" == "[]" ]]; then
+    if [[ "$cmds" == "[]" ]]; then
         wu=false
     fi
+}
+
+# reads: tracking state new_skills revision target_version version method folder_rows bad_names raw harness source; sets: manual
+us_row_manual() {
+    local repin_source repin_names=""
     if [[ "$tracking" == pinned ]] &&
         { [[ "$state" == behind ]] || [[ "$new_skills" != "[]" ]] || { [[ -z "$revision" && -n "$target_version" && "$version" != "$target_version" ]]; }; }; then
         repin_source="$source"
@@ -566,7 +608,10 @@ us_classify() {
         fi
         manual=$(us_repin_text "$harness" "$repin_source" "$US_TAG" "$repin_names")
     fi
+}
 
+# reads: every row variable
+us_row_emit() {
     printf '%s' "$raw" | jq -c --arg caller "$US_HARNESS" --arg tracking "$tracking" --arg target "$target" \
         --arg target_sha "$target_sha" --arg target_version "$target_version" --arg gate "$gate" \
         --arg state "$state" --argjson wu "$wu" --arg preview "$preview" --argjson count "${count:-0}" \
@@ -582,6 +627,28 @@ us_classify() {
           manual: ($manual | nn), notes: ($notes | split("\n") | map(select(. != "")))}
         + {mixed: ($r.mixed == true)}
         + (if $skills != null then {skills: $skills, new_skills: $new_skills} else {} end)'
+}
+
+us_classify() {
+    local raw
+    local harness method version revision ref source has_source user_scope primary folder_rows lock_source
+    local gate="" tracking="other"
+    local target="" target_sha="" target_version=""
+    local state="unknown" commits="[]" count=0 pend_idx=""
+    local skills_json="null" new_skills="[]" bad_names=""
+    local wu="false" preview="none" cmds="[]" manual="" notes=""
+    us_row_read
+    us_row_gate
+    us_row_tracking
+    us_row_target
+    us_row_state
+    if [[ "$method" == folder ]]; then
+        us_folder_extras
+    fi
+    us_row_decide
+    us_row_commands
+    us_row_manual
+    us_row_emit
 }
 
 us_run_reader() {
