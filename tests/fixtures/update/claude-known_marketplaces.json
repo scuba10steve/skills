@@ -1,0 +1,10 @@
+{
+  "scuba10steve": {
+    "source": {
+      "source": "git",
+      "url": "SOURCE"
+    },
+    "installLocation": "/home/example/.claude/plugins/marketplaces/scuba10steve",
+    "lastUpdated": "2026-01-01T00:00:00.000Z"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "plugins": {
+    "skills@scuba10steve": [
+      {
+        "scope": "user",
+        "installPath": "/home/example/.claude/plugins/cache/scuba10steve/skills/VERSION",
+        "version": "VERSION",
+        "installedAt": "2026-01-01T00:00:00.000Z",
+        "lastUpdated": "2026-01-01T00:00:00.000Z",
+        "gitCommitSha": "REVISION"
+      }
+    ]
+  }
+}

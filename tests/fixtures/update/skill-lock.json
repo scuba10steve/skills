@@ -1,0 +1,16 @@
+{
+  "version": 3,
+  "dismissed": {},
+  "skills": {
+    "rfr": {
+      "commit": "0000000000000000000000000000000000000000",
+      "installedAt": "2026-01-01T00:00:00.000Z",
+      "skillFolderHash": "folder-hash-placeholder",
+      "skillPath": "skills/rfr/SKILL.md",
+      "source": "scuba10steve/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/scuba10steve/skills.git",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  }
+}
